@@ -104,6 +104,11 @@ headerbar.hfile-header windowcontrols button.close:hover {
     color: @hf_text;
 }
 
+.tab-close-btn.starred,
+.glass-btn.starred {
+    color: @hf_accent;
+}
+
 .tab-add-btn {
     min-width: 26px;
     min-height: 26px;

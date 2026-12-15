@@ -155,6 +155,7 @@ pub struct TabCallbacks {
     pub on_status_changed: Box<dyn Fn()>,
     pub on_toast: Box<dyn Fn(String)>,
     pub on_open_new_tab: Box<dyn Fn(PathBuf)>,
+    pub on_pin: Box<dyn Fn(PathBuf, bool)>,
     pub on_quicklook: Box<dyn Fn(Vec<FileMeta>, usize)>,
     pub on_thumb_size_changed: Box<dyn Fn(u32)>,
 }
@@ -180,6 +181,7 @@ pub struct TabView {
     back_btn: gtk4::Button,
     fwd_btn: gtk4::Button,
     up_btn: gtk4::Button,
+    star: gtk4::Button,
     path_stack: gtk4::Stack,
     crumb_box: gtk4::Box,
     path_entry: gtk4::Entry,
@@ -256,10 +258,13 @@ impl TabView {
         term_btn.add_css_class("glass-btn");
         term_btn.set_tooltip_text(Some("在终端打开当前目录 (F4)"));
 
+        let star = gtk4::Button::new();
+        star.add_css_class("glass-btn");
         toolbar.append(&back_btn);
         toolbar.append(&fwd_btn);
         toolbar.append(&up_btn);
         toolbar.append(&path_stack);
+        toolbar.append(&star);
         toolbar.append(&edit_path_btn);
         toolbar.append(&search_entry);
         toolbar.append(&term_btn);
@@ -348,6 +353,7 @@ impl TabView {
             back_btn,
             fwd_btn,
             up_btn,
+            star,
             path_stack,
             crumb_box,
             path_entry,
@@ -365,7 +371,7 @@ impl TabView {
         tab.wire_events(&edit_path_btn, &term_btn);
         tab.watch_viewport();
         tab.apply_view_mode();
-        tab.navigate_to(initial_dir, false);
+        tab.show_dir(initial_dir, false);
         tab
     }
 
@@ -374,9 +380,11 @@ impl TabView {
     }
 
     pub fn title(&self) -> String {
-        let dir = self.current_dir.borrow();
-        let home = user_home();
-        if *dir == home {
+        Self::folder_title(&self.current_dir.borrow())
+    }
+
+    pub fn folder_title(dir: &Path) -> String {
+        if dir == user_home() {
             return "主目录".to_string();
         }
         dir.file_name()
@@ -497,6 +505,37 @@ impl TabView {
             return;
         }
 
+        self.show_dir(resolved, push_history);
+    }
+
+    pub fn toggle_pin(&self) {
+        let path = self.current_dir();
+        let pinned = self.state.config.borrow().pinned_paths.contains(&path);
+        (self.callbacks.on_pin)(path, !pinned);
+    }
+
+    pub fn update_star(&self) {
+        let pinned = self
+            .state
+            .config
+            .borrow()
+            .pinned_paths
+            .contains(&self.current_dir.borrow());
+        if pinned {
+            self.star.set_icon_name("starred-symbolic");
+            self.star
+                .set_tooltip_text(Some("取消收藏当前目录 (Ctrl+D)"));
+            self.star.add_css_class("starred");
+        } else {
+            self.star.set_icon_name("non-starred-symbolic");
+            self.star.set_tooltip_text(Some("收藏当前目录 (Ctrl+D)"));
+            self.star.remove_css_class("starred");
+        }
+    }
+
+    // A bookmark may be on an unmounted drive. Let the async scan report
+    // errors rather than probing it on startup or launching a replacement file.
+    pub fn show_dir(self: &Rc<Self>, resolved: PathBuf, push_history: bool) {
         if push_history {
             let old = self.current_dir.borrow().clone();
             if old != resolved {
@@ -517,6 +556,7 @@ impl TabView {
         self.path_stack.set_visible_child_name("crumbs");
         self.rebuild_breadcrumbs(&resolved);
         self.update_nav_buttons();
+        self.update_star();
         (self.callbacks.on_title_changed)(self.id, self.title());
         self.reload();
     }
@@ -1100,6 +1140,12 @@ impl TabView {
                 }
             });
         }
+        let tab = self;
+        self.star.connect_clicked(glib::clone!(
+            #[weak]
+            tab,
+            move |_| tab.toggle_pin()
+        ));
         {
             let tab_weak = Rc::downgrade(self);
             edit_path_btn.connect_clicked(move |_| {
@@ -1908,6 +1954,17 @@ impl TabView {
                 add_item(
                     "在新标签页打开",
                     Box::new(move || (cb.on_open_new_tab)(p.clone())),
+                );
+                let cb = self.callbacks.clone();
+                let path = item.path();
+                let pinned = self.state.config.borrow().pinned_paths.contains(&path);
+                add_item(
+                    if pinned {
+                        "取消收藏"
+                    } else {
+                        "收藏文件夹"
+                    },
+                    Box::new(move || (cb.on_pin)(path.clone(), !pinned)),
                 );
             } else {
                 let tab_c = Rc::clone(self);

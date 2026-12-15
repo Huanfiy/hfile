@@ -41,7 +41,7 @@ pub struct Config {
     pub window_width: i32,
     pub window_height: i32,
     pub terminal_cmd: String,
-    pub pinned_paths: Vec<String>,
+    pub pinned_paths: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -130,14 +130,43 @@ impl Config {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
+        self.persist(None).map(|_| ())
+    }
+
+    pub fn set_pinned(&mut self, path: &Path, pinned: bool) -> std::io::Result<()> {
+        self.pinned_paths = self.persist(Some((path, pinned)))?;
+        Ok(())
+    }
+
+    // Windows run in separate processes. Merge only the requested bookmark change
+    // under a stable lock: config.toml itself is replaced by rename on each save.
+    fn persist(&self, change: Option<(&Path, bool)>) -> std::io::Result<Vec<PathBuf>> {
         let dir = Self::home_dir();
         fs::create_dir_all(&dir)?;
+        let lock = fs::File::open(&dir)?;
+        lock.lock()?;
         let path = Self::config_path();
+        let mut cfg = self.clone();
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                let latest: Config = toml::from_str(&text).map_err(std::io::Error::other)?;
+                cfg.pinned_paths = latest.pinned_paths;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        if let Some((path, pinned)) = change {
+            if !pinned {
+                cfg.pinned_paths.retain(|p| p != path);
+            } else if !cfg.pinned_paths.iter().any(|p| p == path) {
+                cfg.pinned_paths.push(path.to_owned());
+            }
+        }
         let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
-        let text = toml::to_string_pretty(self).map_err(|e| std::io::Error::other(e))?;
+        let text = toml::to_string_pretty(&cfg).map_err(std::io::Error::other)?;
         fs::write(&tmp, text)?;
         fs::rename(&tmp, &path)?;
-        Ok(())
+        Ok(cfg.pinned_paths)
     }
 
     pub fn default_start_dir() -> PathBuf {

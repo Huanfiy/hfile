@@ -4,7 +4,7 @@ use super::{
     AppState,
 };
 use crate::{
-    config::{SortBy, Theme, ViewMode},
+    config::{Config, SortBy, Theme, ViewMode},
     fs_ops::format_size,
     thumb,
 };
@@ -21,9 +21,31 @@ use std::{
 };
 
 struct Page {
-    tab: Rc<TabView>,
+    id: u64,
+    // A restored bookmark has only a pill until it is visited.
+    tab: Option<Rc<TabView>>,
+    pin: Option<PathBuf>,
     pill: gtk::Box,
     label: gtk::Label,
+    action: gtk::Button,
+}
+
+impl Page {
+    fn update(&self) {
+        let path = if let Some(root) = &self.pin {
+            self.action.set_icon_name("starred-symbolic");
+            self.action.set_tooltip_text(Some("取消收藏"));
+            self.action.add_css_class("starred");
+            root.clone()
+        } else {
+            self.action.set_icon_name("window-close-symbolic");
+            self.action.set_tooltip_text(Some("关闭标签 (Ctrl+W)"));
+            self.action.remove_css_class("starred");
+            self.tab.as_ref().unwrap().current_dir()
+        };
+        self.label.set_label(&TabView::folder_title(&path));
+        self.pill.set_tooltip_text(Some(&path.to_string_lossy()));
+    }
 }
 
 struct Browser {
@@ -56,12 +78,20 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
     strip.add_css_class("tab-strip");
     let scroll = gtk::ScrolledWindow::builder()
         .child(&strip)
-        .hexpand(true)
+        .propagate_natural_width(true)
         .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
         .build();
+    let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+    let adj = scroll.hadjustment();
+    wheel.connect_scroll(move |_, _, dy| {
+        adj.set_value(adj.value() + dy * 112.0);
+        glib::Propagation::Stop
+    });
+    scroll.add_controller(wheel);
     let title = gtk::Box::new(Horizontal, 6);
     title.set_valign(gtk::Align::Center);
+    title.set_halign(gtk::Align::Center);
     let add = gtk::Button::from_icon_name("list-add-symbolic");
     add.add_css_class("tab-add-btn");
     add.set_tooltip_text(Some("新建标签页 (Ctrl+T)"));
@@ -150,8 +180,8 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
             };
             browser.state.config.borrow_mut().view_mode = mode;
             button.set_icon_name(view_icon(mode));
-            for page in browser.pages.borrow().iter() {
-                page.tab.apply_view_mode();
+            for tab in browser.pages.borrow().iter().filter_map(|p| p.tab.as_ref()) {
+                tab.apply_view_mode();
             }
             browser.current().focus_content();
             browser.state.save_config();
@@ -186,7 +216,31 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
             }
         ),
     );
-    browser.open(dir);
+    browser.sync_pins();
+    let start = browser.pin_id(&dir);
+    if let Some(id) = start {
+        browser.activate(id);
+    } else {
+        browser.open(dir);
+    }
+    // Each desktop launch is a new process. Pick up edits from other windows
+    // on refocus, without a file monitor or an extra read at startup.
+    let first_focus = Cell::new(true);
+    window.connect_is_active_notify(glib::clone!(
+        #[weak]
+        browser,
+        move |win| {
+            if !win.is_active() || first_focus.replace(false) {
+                return;
+            }
+            let latest = Config::load();
+            let pins = latest.pinned_paths;
+            if pins != browser.state.config.borrow().pinned_paths {
+                browser.state.config.borrow_mut().pinned_paths = pins;
+                browser.sync_pins();
+            }
+        }
+    ));
     // The window owns the controller. All callbacks back into it are weak.
     window.connect_close_request(move |win| {
         if !win.is_maximized() && !win.is_fullscreen() {
@@ -211,41 +265,145 @@ impl Browser {
         self.pages
             .borrow()
             .iter()
-            .find(|p| p.tab.id == self.active.get())
-            .unwrap()
-            .tab
-            .clone()
+            .find(|p| p.id == self.active.get())
+            .and_then(|p| p.tab.clone())
+            .expect("the active page is loaded")
     }
 
     fn duplicate(self: &Rc<Self>) {
         self.open(self.current().current_dir());
     }
 
+    fn pin_id(&self, path: &std::path::Path) -> Option<u64> {
+        self.pages
+            .borrow()
+            .iter()
+            .find(|p| p.pin.as_deref() == Some(path))
+            .map(|p| p.id)
+    }
+
+    fn pin_path(&self, id: u64) -> Option<PathBuf> {
+        self.pages
+            .borrow()
+            .iter()
+            .find(|p| p.id == id)
+            .and_then(|p| p.pin.clone())
+    }
+
+    fn set_pin(self: &Rc<Self>, path: PathBuf, pinned: bool) {
+        let result = self.state.config.borrow_mut().set_pinned(&path, pinned);
+        if let Err(err) = result {
+            self.notify(&format!("无法保存收藏：{err}"));
+            return;
+        }
+        self.sync_pins();
+        self.notify(if pinned {
+            "已收藏到标签栏"
+        } else {
+            "已取消收藏"
+        });
+    }
+
+    fn sync_pins(self: &Rc<Self>) {
+        let cfg = self.state.config.borrow();
+        let pins = &cfg.pinned_paths;
+        let mut pages = self.pages.borrow_mut();
+        pages.retain_mut(|page| {
+            if page.pin.as_ref().is_some_and(|path| !pins.contains(path)) {
+                if page.tab.is_none() {
+                    self.strip.remove(&page.pill);
+                    return false;
+                }
+                page.pin = None;
+            }
+            true
+        });
+        for path in pins {
+            if pages.iter().any(|p| p.pin.as_ref() == Some(path)) {
+                continue;
+            }
+            // Promote the current tab in place, preserving its history and selection.
+            if let Some(page) = pages.iter_mut().find(|p| {
+                p.id == self.active.get()
+                    && p.pin.is_none()
+                    && p.tab.as_ref().is_some_and(|t| t.current_dir() == *path)
+            }) {
+                page.pin = Some(path.clone());
+            } else {
+                pages.push(self.new_page(Some(path.clone())));
+            }
+        }
+        pages.sort_by_key(|p| {
+            p.pin
+                .as_ref()
+                .and_then(|path| pins.iter().position(|v| v == path))
+                .unwrap_or(usize::MAX)
+        });
+        let mut prev = None;
+        for page in pages.iter() {
+            self.strip.reorder_child_after(&page.pill, prev);
+            prev = Some(&page.pill);
+            page.update();
+            if let Some(tab) = &page.tab {
+                tab.update_star();
+            }
+            if page.id == self.active.get() {
+                self.reveal(&page.pill);
+            }
+        }
+    }
+
     fn open(self: &Rc<Self>, dir: PathBuf) {
+        let mut page = self.new_page(None);
+        let id = page.id;
+        page.tab = Some(self.create_tab(id, dir));
+        page.update();
+        self.pages.borrow_mut().push(page);
+        self.activate(id);
+    }
+
+    fn new_page(self: &Rc<Self>, pin: Option<PathBuf>) -> Page {
         let id = self.serial.get() + 1;
         self.serial.set(id);
         let label = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .width_chars(12)
-            .max_width_chars(20)
-            .xalign(0.)
+            .width_chars(9)
+            .max_width_chars(18)
+            .xalign(0.5)
             .build();
         label.add_css_class("tab-label");
         let pill = gtk::Box::new(Horizontal, 2);
         pill.add_css_class("tab-pill");
-        let close = gtk::Button::from_icon_name("window-close-symbolic");
-        close.add_css_class("tab-close-btn");
-        close.set_tooltip_text(Some("关闭标签 (Ctrl+W)"));
+        let action = gtk::Button::new();
+        action.add_css_class("tab-close-btn");
         pill.append(&label);
-        pill.append(&close);
+        pill.append(&action);
         let browser = self;
         let click = gtk::GestureClick::new();
         click.set_button(0);
         click.connect_pressed(glib::clone!(
             #[weak]
             browser,
-            move |gesture, _, _, _| {
+            #[weak]
+            action,
+            move |gesture, _, x, y| {
+                // The star/close button must not activate its parent tab on press.
+                if gesture
+                    .widget()
+                    .and_then(|w| action.compute_bounds(&w))
+                    .is_some_and(|r| {
+                        r.contains_point(&gtk::graphene::Point::new(x as f32, y as f32))
+                    })
+                {
+                    return;
+                }
                 match gesture.current_button() {
+                    1 if browser.active.get() == id => {
+                        if let Some(root) = browser.pin_path(id) {
+                            browser.current().show_dir(root, true);
+                        }
+                        browser.activate(id);
+                    }
                     1 => browser.activate(id),
                     2 => {
                         gesture.set_state(gtk::EventSequenceState::Claimed);
@@ -256,11 +414,30 @@ impl Browser {
             }
         ));
         pill.add_controller(click);
-        close.connect_clicked(glib::clone!(
+        action.connect_clicked(glib::clone!(
             #[weak]
             browser,
-            move |_| browser.close(id)
+            move |_| {
+                if let Some(path) = browser.pin_path(id) {
+                    browser.set_pin(path, false);
+                } else {
+                    browser.close(id);
+                }
+            }
         ));
+        self.strip.append(&pill);
+        Page {
+            id,
+            tab: None,
+            pin,
+            pill,
+            label,
+            action,
+        }
+    }
+
+    fn create_tab(self: &Rc<Self>, id: u64, dir: PathBuf) -> Rc<TabView> {
+        let browser = self;
         let callbacks = TabCallbacks {
             on_title_changed: Box::new(glib::clone!(
                 #[weak]
@@ -270,10 +447,8 @@ impl Browser {
                         browser.title(&name);
                     }
                     let pages = browser.pages.borrow();
-                    if let Some(page) = pages.iter().find(|p| p.tab.id == id) {
-                        page.label.set_label(&name);
-                        page.pill
-                            .set_tooltip_text(Some(&page.tab.current_dir().to_string_lossy()));
+                    if let Some(page) = pages.iter().find(|p| p.id == id && p.pin.is_none()) {
+                        page.update();
                     }
                 }
             )),
@@ -296,6 +471,11 @@ impl Browser {
                 browser,
                 move |dir| browser.open(dir)
             )),
+            on_pin: Box::new(glib::clone!(
+                #[weak]
+                browser,
+                move |dir, pinned| browser.set_pin(dir, pinned)
+            )),
             on_quicklook: Box::new(glib::clone!(
                 #[weak]
                 browser,
@@ -317,19 +497,15 @@ impl Browser {
                 #[weak]
                 browser,
                 move |size| {
-                    for p in browser.pages.borrow().iter() {
-                        p.tab.apply_thumb_size(size);
+                    for tab in browser.pages.borrow().iter().filter_map(|p| p.tab.as_ref()) {
+                        tab.apply_thumb_size(size);
                     }
                 }
             )),
         };
         let tab = TabView::new(id, dir, self.state.clone(), Rc::new(callbacks));
-        label.set_label(&tab.title());
-        pill.set_tooltip_text(Some(&tab.current_dir().to_string_lossy()));
-        self.strip.append(&pill);
         self.stack.add_child(&tab.root);
-        self.pages.borrow_mut().push(Page { tab, pill, label });
-        self.activate(id);
+        tab
     }
 
     fn title(&self, name: &str) {
@@ -338,32 +514,34 @@ impl Browser {
         }
     }
 
-    fn activate(&self, id: u64) {
+    fn activate(self: &Rc<Self>, id: u64) {
+        let pending = self
+            .pages
+            .borrow()
+            .iter()
+            .find(|p| p.id == id && p.tab.is_none())
+            .and_then(|p| p.pin.clone());
+        if let Some(dir) = pending {
+            let tab = self.create_tab(id, dir);
+            self.pages
+                .borrow_mut()
+                .iter_mut()
+                .find(|p| p.id == id)
+                .unwrap()
+                .tab = Some(tab);
+        }
         self.active.set(id);
         if let Some(ql) = self.preview.get() {
             ql.close();
         }
         for page in self.pages.borrow().iter() {
-            if page.tab.id == id {
+            if page.id == id {
+                let tab = page.tab.as_ref().unwrap();
                 page.pill.add_css_class("active");
-                self.stack.set_visible_child(&page.tab.root);
-                self.title(&page.tab.title());
-                page.tab.focus_content();
-                let pill = page.pill.clone();
-                self.strip.add_tick_callback(move |strip, _| {
-                    if let Some(scroll) = strip
-                        .ancestor(gtk::ScrolledWindow::static_type())
-                        .and_downcast::<gtk::ScrolledWindow>()
-                    {
-                        if let Some(bounds) = pill.compute_bounds(strip) {
-                            let x = bounds.x() as f64;
-                            scroll
-                                .hadjustment()
-                                .clamp_page(x, x + bounds.width() as f64);
-                        }
-                    }
-                    glib::ControlFlow::Break
-                });
+                self.stack.set_visible_child(&tab.root);
+                self.title(&tab.title());
+                tab.focus_content();
+                self.reveal(&page.pill);
             } else {
                 page.pill.remove_css_class("active");
             }
@@ -371,9 +549,33 @@ impl Browser {
         self.update_status();
     }
 
-    fn close(&self, id: u64) {
+    fn reveal(&self, pill: &gtk::Box) {
+        // Tick precedes allocation. Measure on the next frame so newly added
+        // and reordered tabs have their final bounds, not a zero-width box.
+        let pill = pill.clone();
+        let allocated = Cell::new(false);
+        self.strip.add_tick_callback(move |strip, _| {
+            if !allocated.replace(true) {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(scroll) = strip
+                .ancestor(gtk::ScrolledWindow::static_type())
+                .and_downcast::<gtk::ScrolledWindow>()
+            {
+                if let Some(bounds) = pill.compute_bounds(strip) {
+                    let x = bounds.x() as f64;
+                    scroll
+                        .hadjustment()
+                        .clamp_page(x, x + bounds.width() as f64);
+                }
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn close(self: &Rc<Self>, id: u64) {
         let mut pages = self.pages.borrow_mut();
-        let Some(index) = pages.iter().position(|p| p.tab.id == id) else {
+        let Some(index) = pages.iter().position(|p| p.id == id) else {
             return;
         };
         if pages.len() == 1 {
@@ -383,24 +585,33 @@ impl Browser {
             }
             return;
         }
-        let page = pages.remove(index);
-        let next = pages[index.min(pages.len() - 1)].tab.id;
+        let (tab, next) = if pages[index].pin.is_some() {
+            // Closing releases the live view, not the bookmark.
+            (pages[index].tab.take(), pages[(index + 1) % pages.len()].id)
+        } else {
+            let page = pages.remove(index);
+            self.strip.remove(&page.pill);
+            (page.tab, pages[index.min(pages.len() - 1)].id)
+        };
         drop(pages);
         if self.active.get() == id {
             self.activate(next);
         }
-        self.stack.remove(&page.tab.root);
-        self.strip.remove(&page.pill);
+        if let Some(tab) = tab {
+            self.stack.remove(&tab.root);
+        }
     }
 
-    fn cycle(&self, reverse: bool) {
+    fn cycle(self: &Rc<Self>, reverse: bool) {
         let pages = self.pages.borrow();
         let pos = pages
             .iter()
-            .position(|p| p.tab.id == self.active.get())
+            .position(|p| p.id == self.active.get())
             .unwrap();
         let delta = if reverse { pages.len() - 1 } else { 1 };
-        self.activate(pages[(pos + delta) % pages.len()].tab.id);
+        let next = pages[(pos + delta) % pages.len()].id;
+        drop(pages);
+        self.activate(next);
     }
 
     fn update_status(&self) {
@@ -429,8 +640,8 @@ impl Browser {
 
     fn refresh(&self) {
         self.state.save_config();
-        for p in self.pages.borrow().iter() {
-            p.tab.rebuild_list_model();
+        for tab in self.pages.borrow().iter().filter_map(|p| p.tab.as_ref()) {
+            tab.rebuild_list_model();
         }
     }
 
@@ -601,6 +812,7 @@ impl Browser {
             (false, true, K::Left) | (false, false, K::Back) => tab.go_back(),
             (false, true, K::Right) | (false, false, K::Forward) => tab.go_forward(),
             (false, true, K::Up) | (false, false, K::BackSpace) => tab.go_up(),
+            (true, false, K::d) => tab.toggle_pin(),
             (true, false, K::a) => tab.select_all(),
             (true, false, K::c) if shift => tab.copy_paths_as_text(),
             (true, false, K::c) => tab.copy_or_cut(false),
