@@ -11,6 +11,13 @@ pub enum ViewMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum SortBy {
     Name,
     Modified,
@@ -21,6 +28,7 @@ pub enum SortBy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub theme: Theme,
     pub glass_enabled: bool,
     pub opacity: f64,
     pub view_mode: ViewMode,
@@ -39,6 +47,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            theme: Theme::Light,
             glass_enabled: true,
             opacity: 0.86,
             view_mode: ViewMode::Grid,

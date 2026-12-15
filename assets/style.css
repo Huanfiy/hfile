@@ -1,85 +1,90 @@
-/* HFile Light Frosted Glass Theme */
-
+/* Shared layout. The active palette is prepended by AppState::apply_theme_css. */
 window.hfile-window,
 window.hfile-window.background,
 window.hfile-window:backdrop,
 window.hfile-window.background:backdrop {
-    background: rgba(242, 246, 252, __WIN_ALPHA__);
-    color: #0f172a;
+    background: alpha(@hf_window, __WIN_ALPHA__);
+    color: @hf_text;
     border-radius: 14px;
-    border: 1px solid rgba(255, 255, 255, 0.72);
+    border: 1px solid @hf_edge;
 }
 
-/* Custom top tabbar / titlebar */
+/* Keep the titlebar compact even when Yaru adds its own button margins. */
 headerbar.hfile-header,
 headerbar.hfile-header:backdrop {
-    color: #0f172a;
-    background: linear-gradient(
-        180deg,
-        rgba(255, 255, 255, __BAR_ALPHA_TOP__) 0%,
-        rgba(244, 248, 254, __BAR_ALPHA__) 100%
-    );
-    border-bottom: 1px solid rgba(15, 23, 42, 0.07);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-    min-height: 44px;
-    padding: 4px 10px;
+    color: @hf_text;
+    background: linear-gradient(180deg, alpha(@hf_bar_top, __BAR_ALPHA_TOP__), alpha(@hf_bar, __BAR_ALPHA__));
+    border-bottom: 1px solid @hf_line;
+    box-shadow: inset 0 1px 0 @hf_edge;
+    min-height: 34px;
+    padding: 2px 8px;
+}
+
+headerbar.hfile-header button,
+headerbar.hfile-header menubutton {
+    margin-top: 0;
+    margin-bottom: 0;
+}
+
+headerbar.hfile-header windowcontrols {
+    border-spacing: 5px;
 }
 
 headerbar.hfile-header windowcontrols button {
-    min-width: 26px;
-    min-height: 26px;
+    min-width: 24px;
+    min-height: 24px;
+    padding: 0;
+    margin: 0;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.45);
-    color: #334155;
-    border: 1px solid rgba(15, 23, 42, 0.06);
-    margin: 0 2px;
+    background: @hf_button;
+    color: @hf_label;
+    border: 1px solid @hf_line;
 }
 
 headerbar.hfile-header windowcontrols button:hover {
-    background: rgba(255, 255, 255, 0.92);
-    color: #0f172a;
+    background: @hf_hover;
+    color: @hf_text;
 }
 
 headerbar.hfile-header windowcontrols button.close:hover {
-    background: rgba(239, 68, 68, 0.88);
-    color: #ffffff;
-    border-color: rgba(220, 38, 38, 0.6);
+    background: #e44b50;
+    color: white;
+    border-color: #dc2626;
 }
 
-/* Tab strip */
 .tab-strip {
-    padding: 2px 4px;
+    padding: 1px 3px;
 }
 
 .tab-pill {
-    background: rgba(255, 255, 255, 0.38);
-    border: 1px solid rgba(255, 255, 255, 0.55);
-    border-radius: 10px;
-    padding: 3px 6px 3px 11px;
-    min-height: 30px;
-    transition: all 140ms ease;
+    background: @hf_button;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 1px 4px 1px 10px;
+    min-height: 24px;
+    transition: background-color 120ms ease;
 }
 
 .tab-pill:hover {
-    background: rgba(255, 255, 255, 0.72);
-    border-color: rgba(255, 255, 255, 0.92);
+    background: @hf_hover;
+    border-color: @hf_edge;
 }
 
 .tab-pill.active {
-    background: rgba(255, 255, 255, 0.94);
-    border: 1px solid rgba(255, 255, 255, 1.0);
-    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 1.0);
+    background: @hf_card;
+    border-color: @hf_edge;
+    box-shadow: 0 1px 4px alpha(black, 0.10);
 }
 
 .tab-label {
     font-size: 12.5px;
     font-weight: 500;
-    color: #475569;
+    color: @hf_secondary;
 }
 
 .tab-pill.active .tab-label {
     font-weight: 600;
-    color: #0f172a;
+    color: @hf_text;
 }
 
 .tab-close-btn {
@@ -90,126 +95,145 @@ headerbar.hfile-header windowcontrols button.close:hover {
     border-radius: 6px;
     background: transparent;
     border: none;
-    color: #64748b;
+    color: @hf_muted;
     box-shadow: none;
 }
 
 .tab-close-btn:hover {
-    background: rgba(15, 23, 42, 0.08);
-    color: #0f172a;
+    background: @hf_line;
+    color: @hf_text;
 }
 
 .tab-add-btn {
-    min-width: 30px;
-    min-height: 30px;
+    min-width: 26px;
+    min-height: 26px;
     padding: 0;
-    border-radius: 9px;
-    background: rgba(255, 255, 255, 0.45);
-    border: 1px solid rgba(255, 255, 255, 0.72);
-    color: #334155;
+    border-radius: 7px;
+    background: @hf_button;
+    border: 1px solid @hf_line;
+    color: @hf_label;
     box-shadow: none;
 }
 
 .tab-add-btn:hover {
-    background: rgba(255, 255, 255, 0.90);
-    color: #2563eb;
+    background: @hf_hover;
+    color: @hf_accent;
 }
 
-/* Floating glass toolbar */
+/* Navigation and common buttons */
 .glass-toolbar {
-    background: rgba(255, 255, 255, __SURFACE_ALPHA__);
-    border: 1px solid rgba(255, 255, 255, 0.88);
-    border-radius: 13px;
-    padding: 5px 8px;
-    margin: 8px 12px 4px 12px;
-    box-shadow: 0 4px 18px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    background: alpha(@hf_surface, __SURFACE_ALPHA__);
+    border: 1px solid @hf_edge;
+    border-radius: 10px;
+    padding: 3px 5px;
+    margin: 5px 12px 0;
+    box-shadow: 0 2px 6px alpha(black, 0.05);
 }
 
-.glass-btn {
-    background: rgba(255, 255, 255, 0.45);
-    border: 1px solid rgba(15, 23, 42, 0.06);
-    border-radius: 9px;
-    color: #1e293b;
+.glass-btn,
+headerbar.hfile-header menubutton > button {
+    background: @hf_button;
+    border: 1px solid @hf_line;
+    border-radius: 8px;
+    color: @hf_label;
     min-height: 30px;
     min-width: 30px;
     padding: 0 8px;
     box-shadow: none;
-    transition: all 120ms ease;
+    transition: background-color 120ms ease, border-color 120ms ease;
 }
 
-.glass-btn:hover {
-    background: rgba(255, 255, 255, 0.92);
-    border-color: rgba(59, 130, 246, 0.28);
-    color: #0f172a;
+headerbar.hfile-header .glass-btn,
+headerbar.hfile-header menubutton > button,
+.glass-toolbar .glass-btn {
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0 3px;
+    border-radius: 7px;
+}
+
+.glass-btn:hover,
+headerbar.hfile-header menubutton > button:hover {
+    background: @hf_hover;
+    border-color: alpha(@hf_accent, 0.35);
+    color: @hf_text;
 }
 
 .glass-btn:active,
-.glass-btn:checked {
-    background: rgba(219, 234, 254, 0.88);
-    border-color: rgba(59, 130, 246, 0.55);
-    color: #1d4ed8;
+.glass-btn:checked,
+headerbar.hfile-header menubutton > button:checked {
+    background: @hf_selection;
+    border-color: alpha(@hf_accent, 0.55);
+    color: @hf_selected_text;
 }
 
 .glass-btn:disabled {
     opacity: 0.38;
 }
 
-/* Breadcrumbs & Path entry */
 .crumb-bar {
-    background: rgba(241, 245, 249, 0.65);
-    border: 1px solid rgba(15, 23, 42, 0.06);
-    border-radius: 10px;
-    padding: 2px 6px;
-    min-height: 30px;
+    background: alpha(@hf_inset, 0.75);
+    border: 1px solid @hf_line;
+    border-radius: 7px;
+    padding: 0 5px;
+    min-height: 26px;
 }
 
 .crumb-btn {
     background: transparent;
     border: none;
-    border-radius: 7px;
+    border-radius: 6px;
     padding: 2px 7px;
     min-height: 24px;
-    color: #334155;
+    color: @hf_label;
     font-size: 12.5px;
     font-weight: 500;
     box-shadow: none;
 }
 
+.crumb-bar .crumb-btn {
+    padding: 0 6px;
+}
+
 .crumb-btn:hover {
-    background: rgba(255, 255, 255, 0.88);
-    color: #0f172a;
+    background: @hf_hover;
+    color: @hf_text;
 }
 
 .crumb-btn.current {
-    color: #0f172a;
+    color: @hf_text;
     font-weight: 600;
 }
 
 .crumb-sep {
-    color: #94a3b8;
+    color: @hf_muted;
     font-size: 11px;
     padding: 0 1px;
 }
 
 entry.glass-entry,
 searchentry.glass-entry {
-    background: rgba(255, 255, 255, 0.82);
-    border: 1px solid rgba(15, 23, 42, 0.10);
-    border-radius: 9px;
-    color: #0f172a;
+    background: alpha(@hf_inset, 0.80);
+    border: 1px solid @hf_line;
+    border-radius: 7px;
+    color: @hf_text;
     min-height: 30px;
-    padding: 0 10px;
+    padding: 0 9px;
     box-shadow: none;
+}
+
+.glass-toolbar .glass-entry {
+    min-height: 26px;
 }
 
 entry.glass-entry:focus-within,
 searchentry.glass-entry:focus-within {
-    background: rgba(255, 255, 255, 0.98);
-    border-color: rgba(59, 130, 246, 0.65);
-    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.16);
+    background: @hf_surface;
+    border-color: @hf_accent;
+    box-shadow: 0 0 0 1px alpha(@hf_accent, 0.16);
 }
 
-/* Main scroll view */
+/* Grid */
 scrolledwindow.hfile-scroll,
 scrolledwindow.hfile-scroll > viewport,
 gridview.hfile-grid,
@@ -240,58 +264,54 @@ gridview.hfile-grid > child:focus {
 gridview.hfile-grid > child .file-card {
     margin: 0;
     border-spacing: 0;
-    background: rgba(255, 255, 255, __CARD_ALPHA__);
-    border: 1px solid rgba(255, 255, 255, 0.78);
+    background: alpha(@hf_card, __CARD_ALPHA__);
+    border: 1px solid @hf_edge;
     border-radius: 11px;
     padding: 4px;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    box-shadow: 0 1px 3px alpha(black, 0.05);
     transition: background-color 100ms ease, border-color 100ms ease;
 }
 
 gridview.hfile-grid > child:hover .file-card {
-    background: rgba(255, 255, 255, 0.88);
-    border-color: rgba(59, 130, 246, 0.30);
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.09);
+    background: @hf_hover;
+    border-color: alpha(@hf_accent, 0.35);
+    box-shadow: 0 2px 6px alpha(black, 0.09);
 }
 
 gridview.hfile-grid > child:selected .file-card {
-    background: rgba(219, 234, 254, 0.97);
-    border-color: #3b82f6;
-    box-shadow: inset 0 0 0 1px #3b82f6;
+    background: @hf_selection;
+    border-color: @hf_accent;
+    box-shadow: inset 0 0 0 1px @hf_accent;
 }
 
 .thumb-frame {
-    background: rgba(241, 245, 249, 0.65);
+    background: alpha(@hf_inset, 0.65);
     border-radius: 7px;
 }
 
 .thumb-frame.folder-frame {
-    background: linear-gradient(135deg, rgba(239, 246, 255, 0.85), rgba(219, 234, 254, 0.65));
+    background: linear-gradient(135deg, alpha(@hf_folder_top, 0.85), alpha(@hf_folder_bottom, 0.65));
 }
 
-.folder-glyph {
-    color: #3b82f6;
-}
-
-.file-glyph {
-    color: #64748b;
-}
+.folder-glyph { color: @hf_accent; }
+.file-glyph { color: @hf_muted; }
 
 .card-name {
     font-size: 12px;
     font-weight: 500;
-    color: #0f172a;
+    color: @hf_text;
     margin: 4px 2px 0;
 }
 
-gridview.hfile-grid > child:selected .card-name {
-    color: #1e40af;
+gridview.hfile-grid > child:selected .card-name,
+listview.hfile-list > row:selected .list-name {
+    color: @hf_selected_text;
 }
 
-/* Video badges & hover scrub indicator */
+/* Media badges and hover progress */
 .video-badge {
-    background: rgba(15, 23, 42, 0.72);
-    color: #ffffff;
+    background: rgba(15, 23, 42, 0.76);
+    color: white;
     border-radius: 6px;
     padding: 2px 6px;
     margin: 6px;
@@ -301,9 +321,9 @@ gridview.hfile-grid > child:selected .card-name {
 }
 
 .kind-badge {
-    background: rgba(255, 255, 255, 0.86);
-    color: #334155;
-    border: 1px solid rgba(15, 23, 42, 0.08);
+    background: alpha(@hf_surface, 0.88);
+    color: @hf_label;
+    border: 1px solid @hf_line;
     border-radius: 6px;
     padding: 1px 5px;
     margin: 6px;
@@ -319,149 +339,177 @@ gridview.hfile-grid > child:selected .card-name {
 }
 
 .scrub-bar > trough {
-    background: rgba(255, 255, 255, 0.45);
+    background: alpha(white, 0.45);
     border-radius: 99px;
     min-height: 4px;
 }
 
 .scrub-bar > trough > progress {
-    background: #3b82f6;
+    background: @hf_accent;
     border-radius: 99px;
     min-height: 4px;
 }
 
-/* List view */
+/* List */
 listview.hfile-list {
-    padding: 6px 12px 14px 12px;
+    padding: 6px 12px 14px;
 }
 
 listview.hfile-list > row {
-    background: rgba(255, 255, 255, __CARD_ALPHA__);
-    border: 1px solid rgba(255, 255, 255, 0.65);
+    background: alpha(@hf_card, __CARD_ALPHA__);
+    border: 1px solid @hf_edge;
     border-radius: 10px;
     margin: 2px 0;
     padding: 4px 10px;
 }
 
 listview.hfile-list > row:hover {
-    background: rgba(255, 255, 255, 0.88);
-    border-color: rgba(59, 130, 246, 0.25);
+    background: @hf_hover;
+    border-color: alpha(@hf_accent, 0.25);
 }
 
 listview.hfile-list > row:selected {
-    background: rgba(219, 234, 254, 0.85);
-    border-color: rgba(37, 99, 235, 0.65);
+    background: @hf_selection;
+    border-color: @hf_accent;
 }
 
 .list-thumb {
     border-radius: 6px;
-    background: rgba(241, 245, 249, 0.72);
+    background: alpha(@hf_inset, 0.72);
 }
 
 .list-name {
     font-size: 13px;
     font-weight: 500;
-    color: #0f172a;
+    color: @hf_text;
 }
 
 .list-col {
     font-size: 12px;
-    color: #475569;
+    color: @hf_secondary;
     font-family: monospace;
 }
 
-/* Status bar */
+/* Status and popovers */
 .glass-statusbar {
-    background: rgba(255, 255, 255, __BAR_ALPHA__);
-    border-top: 1px solid rgba(15, 23, 42, 0.07);
+    background: alpha(@hf_bar, __BAR_ALPHA__);
+    border-top: 1px solid @hf_line;
     padding: 4px 14px;
     min-height: 30px;
 }
 
 .status-text {
     font-size: 11.5px;
-    color: #475569;
+    color: @hf_secondary;
 }
 
 .toast-pill {
-    background: rgba(15, 23, 42, 0.84);
+    background: rgba(15, 23, 42, 0.92);
     color: #f8fafc;
+    border: 1px solid alpha(white, 0.15);
     border-radius: 999px;
     padding: 6px 14px;
     font-size: 12.5px;
     font-weight: 500;
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+    box-shadow: 0 8px 24px alpha(black, 0.18);
     margin-bottom: 42px;
 }
 
-/* Popover glass styling */
 popover.glass-popover > contents {
-    background: rgba(250, 252, 255, 0.94);
-    border: 1px solid rgba(255, 255, 255, 0.95);
+    background: alpha(@hf_popup, 0.98);
+    border: 1px solid @hf_edge;
     border-radius: 14px;
-    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+    box-shadow: 0 12px 32px alpha(black, 0.14);
     padding: 10px;
-    color: #0f172a;
+    color: @hf_text;
 }
 
-/* Quick Look Overlay */
+popover.glass-popover checkbutton,
+popover.glass-popover scale value {
+    color: @hf_text;
+}
+
+popover.glass-popover checkbutton check:checked {
+    background: @hf_accent;
+    border-color: @hf_accent;
+    color: @hf_surface;
+}
+
+popover.glass-popover dropdown > button {
+    background: @hf_inset;
+    border: 1px solid @hf_line;
+    color: @hf_text;
+    box-shadow: none;
+}
+
+popover.glass-popover dropdown > button:hover {
+    background: @hf_hover;
+}
+
+/* Quick Look */
 .quicklook-backdrop {
-    background: rgba(235, 241, 249, 0.90);
+    background: alpha(@hf_overlay, 0.94);
 }
 
 .quicklook-hud {
-    background: rgba(255, 255, 255, 0.86);
-    border: 1px solid rgba(255, 255, 255, 0.96);
+    background: alpha(@hf_surface, 0.90);
+    border: 1px solid @hf_edge;
     border-radius: 14px;
     padding: 7px 14px;
     margin: 14px;
-    box-shadow: 0 8px 26px rgba(15, 23, 42, 0.10);
+    box-shadow: 0 8px 26px alpha(black, 0.10);
 }
 
 .quicklook-stage {
-    background: rgba(255, 255, 255, 0.65);
-    border: 1px solid rgba(255, 255, 255, 0.92);
+    background: alpha(@hf_surface, 0.65);
+    border: 1px solid @hf_edge;
     border-radius: 16px;
-    box-shadow: 0 18px 48px rgba(15, 23, 42, 0.14);
+    box-shadow: 0 18px 48px alpha(black, 0.14);
     padding: 8px;
+}
+
+.quicklook-stage textview,
+.quicklook-stage textview text {
+    background: @hf_surface;
+    color: @hf_text;
 }
 
 .quicklook-nav-btn {
     min-width: 42px;
     min-height: 42px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.82);
-    border: 1px solid rgba(255, 255, 255, 0.96);
-    color: #0f172a;
-    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
+    background: alpha(@hf_surface, 0.88);
+    border: 1px solid @hf_edge;
+    color: @hf_text;
+    box-shadow: 0 6px 20px alpha(black, 0.12);
     margin: 0 18px;
 }
 
 .quicklook-nav-btn:hover {
-    background: rgba(255, 255, 255, 0.98);
-    color: #2563eb;
+    background: @hf_hover;
+    color: @hf_accent;
 }
 
 .empty-state-title {
     font-size: 15px;
     font-weight: 600;
-    color: #334155;
+    color: @hf_label;
 }
 
 .empty-state-sub {
     font-size: 12.5px;
-    color: #64748b;
+    color: @hf_muted;
 }
 
-/* Compact sliders */
+/* Sliders and scrollbars */
 scale.glass-scale trough {
-    background: rgba(15, 23, 42, 0.12);
+    background: @hf_line;
     min-height: 4px;
     border-radius: 99px;
 }
 
 scale.glass-scale highlight {
-    background: #3b82f6;
+    background: @hf_accent;
     border-radius: 99px;
 }
 
@@ -469,19 +517,18 @@ scale.glass-scale slider {
     min-width: 14px;
     min-height: 14px;
     border-radius: 999px;
-    background: #ffffff;
-    border: 2px solid #3b82f6;
-    box-shadow: 0 1px 4px rgba(15, 23, 42, 0.18);
+    background: @hf_surface;
+    border: 2px solid @hf_accent;
+    box-shadow: 0 1px 4px alpha(black, 0.18);
 }
 
-/* Scrollbar styling */
 scrollbar slider {
-    background: rgba(100, 116, 139, 0.28);
+    background: alpha(@hf_muted, 0.38);
     border-radius: 99px;
     min-width: 7px;
     min-height: 7px;
 }
 
 scrollbar slider:hover {
-    background: rgba(59, 130, 246, 0.55);
+    background: alpha(@hf_accent, 0.70);
 }

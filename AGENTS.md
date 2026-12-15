@@ -8,7 +8,7 @@ hfile 是独立的 Rust + GTK4 文件管理器，主要面向 Ubuntu GNOME X11�
 - **应用数据严格收口。** 配置、缩略图和视频预览条只放在 `~/.hfile/`（可用 `$HFILE_HOME` 覆盖），不得向浏览目录或 `~/.cache/thumbnails` 写缓存。
 - **第三方缓存优先用原生机制重定向。** GPU 缓存放在 `cache/gpu/`，由驱动管理。无法简洁隔离时尊重系统默认行为，不为零外部写入禁用缓存或引入复杂机制。启动终端和外部应用时还原 hfile 覆盖的环境变量。
 - **不接管系统文件管理器。** 仅安装 `~/.local/bin/hfile` 和 `~/.local/share/applications/hfile.desktop`，不改 `inode/directory` 默认关联，不注册 D-Bus `FileManager1`。不实现向外部应用拖出文件（XDnD source）。
-- **浅色玻璃风只作用于本应用。** 在系统深色主题下也要保证菜单、文本预览和失焦窗口可读，不修改 GNOME 全局设置。
+- **主题只作用于本应用。** `theme` 默认为 `light`，可切换为 `dark`。两套配色共用布局，菜单、预览和失焦窗口都要可读，不修改 GNOME 全局设置。
 
 ## 代码索引
 
@@ -18,7 +18,7 @@ hfile 是独立的 Rust + GTK4 文件管理器，主要面向 Ubuntu GNOME X11�
 | [src/ui/window.rs](src/ui/window.rs) · [src/ui/history_buttons.rs](src/ui/history_buttons.rs) | 顶栏标签页、设置菜单、快捷键、鼠标侧键（GTK 4.14 X11 事件处理）、Toast、Quick Look 入口 |
 | [src/ui/tab.rs](src/ui/tab.rs) · [src/model.rs](src/model.rs) | 导航、过滤、选择、网格/列表复用、视口调度、悬停和文件项模型 |
 | [src/thumb.rs](src/thumb.rs) | LIFO 工作队列、图片缩放、FFmpeg 抽帧、取消、HTH/HTS 磁盘缓存与裁剪 |
-| [src/ui/mod.rs](src/ui/mod.rs) · [assets/style.css](assets/style.css) | 共享状态、内存 LRU、后台结果回传、动态 CSS 和玻璃样式 |
+| [src/ui/mod.rs](src/ui/mod.rs) · [assets/style.css](assets/style.css) | 共享状态、内存 LRU、后台结果回传、动态透明度与共用样式；配色见 [light.css](assets/light.css) / [dark.css](assets/dark.css) |
 | [src/ui/quicklook.rs](src/ui/quicklook.rs) | 窗口内浮层、原图解码与缩放、GTK/GStreamer 视频播放、文本预览 |
 | [src/fs_ops.rs](src/fs_ops.rs) | 目录扫描、自然排序、文件操作、剪贴板格式、默认应用与终端启动 |
 | [Cargo.toml](Cargo.toml) · [install.sh](install.sh) | 依赖、Release 配置、Ubuntu 运行库探测及用户级安装 |

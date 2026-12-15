@@ -77,8 +77,7 @@ fn main() -> glib::ExitCode {
         .build();
     app.connect_startup(|_| {
         let settings = gtk4::Settings::default().unwrap();
-        settings.set_gtk_application_prefer_dark_theme(false);
-        // A named dark theme stays dark even when the variant preference is off.
+        // Use the base GTK theme so the app can switch both ways even under Yaru-dark.
         if let Some(theme) = settings.gtk_theme_name() {
             if let Some(light) = theme.strip_suffix("-dark") {
                 settings.set_gtk_theme_name(Some(light));

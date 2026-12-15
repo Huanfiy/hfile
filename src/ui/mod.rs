@@ -3,7 +3,7 @@ pub mod quicklook;
 pub mod tab;
 pub mod window;
 
-use crate::config::Config;
+use crate::config::{Config, Theme};
 use crate::thumb::ThumbEngine;
 use gtk4::gdk;
 use gtk4::glib;
@@ -21,7 +21,7 @@ fn texture_bytes(texture: &gdk::Texture) -> usize {
     texture.width() as usize * texture.height() as usize * 4
 }
 
-pub const STYLE_TEMPLATE: &str = include_str!("../../assets/style.css");
+const STYLE_TEMPLATE: &str = include_str!("../../assets/style.css");
 
 pub struct MemThumbCache {
     thumbs: HashMap<String, (gdk::Texture, u32)>,
@@ -139,8 +139,16 @@ impl AppState {
             mem_cache: RefCell::new(MemThumbCache::new()),
             css_provider,
         });
-        state.apply_theme_css();
+        state.apply_theme();
         state
+    }
+
+    pub fn apply_theme(&self) {
+        let dark = self.config.borrow().theme == Theme::Dark;
+        gtk4::Settings::default()
+            .unwrap()
+            .set_gtk_application_prefer_dark_theme(dark);
+        self.apply_theme_css();
     }
 
     pub fn apply_theme_css(&self) {
@@ -154,7 +162,11 @@ impl AppState {
         } else {
             0.94
         };
-        let css = STYLE_TEMPLATE
+        let palette = match cfg.theme {
+            Theme::Light => include_str!("../../assets/light.css"),
+            Theme::Dark => include_str!("../../assets/dark.css"),
+        };
+        let css = format!("{palette}\n{STYLE_TEMPLATE}")
             .replace("__WIN_ALPHA__", &format!("{:.3}", win_a))
             .replace("__BAR_ALPHA__", &format!("{:.3}", bar_a))
             .replace("__BAR_ALPHA_TOP__", &format!("{:.3}", bar_top_a))

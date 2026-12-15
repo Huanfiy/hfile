@@ -4,7 +4,7 @@ use super::{
     AppState,
 };
 use crate::{
-    config::{SortBy, ViewMode},
+    config::{SortBy, Theme, ViewMode},
     fs_ops::format_size,
     thumb,
 };
@@ -61,6 +61,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
         .vscrollbar_policy(gtk::PolicyType::Never)
         .build();
     let title = gtk::Box::new(Horizontal, 6);
+    title.set_valign(gtk::Align::Center);
     let add = gtk::Button::from_icon_name("list-add-symbolic");
     add.add_css_class("tab-add-btn");
     add.set_tooltip_text(Some("新建标签页 (Ctrl+T)"));
@@ -72,7 +73,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
     view.set_tooltip_text(Some("切换网格 / 列表"));
     let settings = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
-        .tooltip_text("显示与排序")
+        .tooltip_text("显示、主题与排序")
         .build();
     header.pack_end(&settings);
     header.pack_end(&view);
@@ -166,7 +167,6 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
         move |_, key, _, mods| browser.key(key, mods).into()
     ));
     window.add_controller(keys);
-    browser.open(dir);
 
     super::history_buttons::connect(
         &window,
@@ -186,6 +186,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
             }
         ),
     );
+    browser.open(dir);
     // The window owns the controller. All callbacks back into it are weak.
     window.connect_close_request(move |win| {
         if !win.is_maximized() && !win.is_fullscreen() {
@@ -477,6 +478,22 @@ impl Browser {
         ));
         panel.append(&hidden);
         panel.append(&gtk::Separator::new(Horizontal));
+        let dark = gtk::CheckButton::with_label("深色主题");
+        dark.set_active(cfg.theme == Theme::Dark);
+        dark.connect_toggled(glib::clone!(
+            #[weak]
+            browser,
+            move |b| {
+                browser.state.config.borrow_mut().theme = if b.is_active() {
+                    Theme::Dark
+                } else {
+                    Theme::Light
+                };
+                browser.state.apply_theme();
+                browser.state.save_config();
+            }
+        ));
+        panel.append(&dark);
         let glass = gtk::CheckButton::with_label("透明玻璃");
         glass.set_active(cfg.glass_enabled);
         let opacity = gtk::Scale::with_range(Horizontal, 55., 100., 1.);
