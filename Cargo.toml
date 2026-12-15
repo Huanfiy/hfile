@@ -2,7 +2,9 @@
 name = "hfile"
 version = "0.1.0"
 edition = "2021"
-description = "Ultra-fast, lightweight, light-glass file manager with high-performance image & video preview"
+description = "Lightweight GTK4 file manager for Linux with fast image and video previews"
+license = "MIT"
+repository = "https://github.com/Huanfiy/hfile"
 
 [dependencies]
 futures-channel = "0.3"
