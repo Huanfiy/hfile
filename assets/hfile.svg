@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f8fbff"/>
+      <stop offset="55%" stop-color="#e3f0ff"/>
+      <stop offset="100%" stop-color="#cfe4ff"/>
+    </linearGradient>
+    <linearGradient id="folderBack" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="glassFront" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.88"/>
+      <stop offset="100%" stop-color="#dbeafe" stop-opacity="0.72"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="108" height="108" rx="28" fill="url(#bg)" stroke="#bfdbfe" stroke-width="2"/>
+  <path d="M26 42 C26 35 31 30 38 30 L56 30 L64 39 L90 39 C97 39 102 44 102 51 L102 88 C102 95 97 100 90 100 L38 100 C31 100 26 95 26 88 Z" fill="url(#folderBack)"/>
+  <rect x="24" y="48" width="80" height="52" rx="14" fill="url(#glassFront)" stroke="#ffffff" stroke-width="2.5"/>
+  <circle cx="50" cy="68" r="7" fill="#3b82f6" fill-opacity="0.85"/>
+  <path d="M36 90 L54 73 L68 85 L78 76 L92 90 Z" fill="#2563eb" fill-opacity="0.75"/>
+</svg>

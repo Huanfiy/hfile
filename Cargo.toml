@@ -1,0 +1,22 @@
+[package]
+name = "hfile"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-fast, lightweight, light-glass file manager with high-performance image & video preview"
+
+[dependencies]
+futures-channel = "0.3"
+libc = "0.2"
+gtk4 = { version = "0.9", features = ["v4_14"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff", "ico"] }
+fast_image_resize = { version = "5", features = ["image"] }
+qoi = "0.4"
+blake3 = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,582 @@
+use super::{
+    quicklook::QuickLook,
+    tab::{TabCallbacks, TabView},
+    AppState,
+};
+use crate::{
+    config::{SortBy, ViewMode},
+    fs_ops::format_size,
+    thumb,
+};
+use gtk4::{
+    self as gtk, gdk, glib,
+    prelude::*,
+    Orientation::{Horizontal, Vertical},
+};
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
+
+struct Page {
+    tab: Rc<TabView>,
+    pill: gtk::Box,
+    label: gtk::Label,
+}
+
+struct Browser {
+    window: glib::WeakRef<gtk::ApplicationWindow>,
+    state: Rc<AppState>,
+    strip: gtk::Box,
+    pages: RefCell<Vec<Page>>,
+    active: Cell<u64>,
+    serial: Cell<u64>,
+    stack: gtk::Stack,
+    overlay: gtk::Overlay,
+    preview: OnceCell<Rc<QuickLook>>,
+    status: gtk::Label,
+    toast: gtk::Label,
+    toast_timer: RefCell<Option<glib::SourceId>>,
+}
+
+pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
+    let cfg = state.config.borrow().clone();
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .title("hfile")
+        .default_width(cfg.window_width)
+        .default_height(cfg.window_height)
+        .build();
+    window.add_css_class("hfile-window");
+    let header = gtk::HeaderBar::new();
+    header.add_css_class("hfile-header");
+    let strip = gtk::Box::new(Horizontal, 5);
+    strip.add_css_class("tab-strip");
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&strip)
+        .hexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    let title = gtk::Box::new(Horizontal, 6);
+    let add = gtk::Button::from_icon_name("list-add-symbolic");
+    add.add_css_class("tab-add-btn");
+    add.set_tooltip_text(Some("新建标签页 (Ctrl+T)"));
+    title.append(&scroll);
+    title.append(&add);
+    header.set_title_widget(Some(&title));
+    let view = gtk::Button::new();
+    view.add_css_class("glass-btn");
+    view.set_tooltip_text(Some("切换网格 / 列表"));
+    let settings = gtk::MenuButton::builder()
+        .icon_name("open-menu-symbolic")
+        .tooltip_text("显示与排序")
+        .build();
+    header.pack_end(&settings);
+    header.pack_end(&view);
+    window.set_titlebar(Some(&header));
+
+    let overlay = gtk::Overlay::new();
+    let body = gtk::Box::new(Vertical, 0);
+    let stack = gtk::Stack::new();
+    stack.set_hhomogeneous(false);
+    stack.set_vhomogeneous(false);
+    stack.set_vexpand(true);
+    body.append(&stack);
+    let status = gtk::Label::builder()
+        .xalign(0.)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    status.add_css_class("status-text");
+    let bar = gtk::Box::new(Horizontal, 12);
+    bar.add_css_class("glass-statusbar");
+    bar.append(&status);
+    let hint = gtk::Label::new(Some("Space  预览     Ctrl + 滚轮  缩放"));
+    hint.add_css_class("status-text");
+    bar.append(&hint);
+    body.append(&bar);
+    overlay.set_child(Some(&body));
+    let toast = gtk::Label::builder()
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::End)
+        .can_target(false)
+        .visible(false)
+        .max_width_chars(70)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
+        .build();
+    toast.add_css_class("toast-pill");
+    overlay.add_overlay(&toast);
+    window.set_child(Some(&overlay));
+
+    let browser = Rc::new(Browser {
+        window: window.downgrade(),
+        state,
+        strip,
+        pages: RefCell::default(),
+        active: Cell::new(0),
+        serial: Cell::new(0),
+        stack,
+        overlay,
+        preview: OnceCell::new(),
+        status,
+        toast,
+        toast_timer: RefCell::default(),
+    });
+    settings.set_create_popup_func(glib::clone!(
+        #[weak]
+        browser,
+        move |button| {
+            button.set_popover(Some(&browser.settings()));
+        }
+    ));
+    add.connect_clicked(glib::clone!(
+        #[weak]
+        browser,
+        move |_| browser.duplicate()
+    ));
+    view.set_icon_name(view_icon(cfg.view_mode));
+    view.connect_clicked(glib::clone!(
+        #[weak]
+        browser,
+        move |button| {
+            let mode = match browser.state.config.borrow().view_mode {
+                ViewMode::Grid => ViewMode::List,
+                ViewMode::List => ViewMode::Grid,
+            };
+            browser.state.config.borrow_mut().view_mode = mode;
+            button.set_icon_name(view_icon(mode));
+            for page in browser.pages.borrow().iter() {
+                page.tab.apply_view_mode();
+            }
+            browser.current().focus_content();
+            browser.state.save_config();
+        }
+    ));
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(glib::clone!(
+        #[weak]
+        browser,
+        #[upgrade_or]
+        glib::Propagation::Proceed,
+        move |_, key, _, mods| browser.key(key, mods).into()
+    ));
+    window.add_controller(keys);
+    browser.open(dir);
+    // The window owns the controller. All callbacks back into it are weak.
+    window.connect_close_request(move |win| {
+        if !win.is_maximized() && !win.is_fullscreen() {
+            let mut cfg = browser.state.config.borrow_mut();
+            (cfg.window_width, cfg.window_height) = win.default_size();
+        }
+        browser.state.save_config();
+        glib::Propagation::Proceed
+    });
+    window.present();
+}
+
+fn view_icon(mode: ViewMode) -> &'static str {
+    match mode {
+        ViewMode::Grid => "view-list-symbolic",
+        ViewMode::List => "view-grid-symbolic",
+    }
+}
+
+impl Browser {
+    fn current(&self) -> Rc<TabView> {
+        self.pages
+            .borrow()
+            .iter()
+            .find(|p| p.tab.id == self.active.get())
+            .unwrap()
+            .tab
+            .clone()
+    }
+
+    fn duplicate(self: &Rc<Self>) {
+        self.open(self.current().current_dir());
+    }
+
+    fn open(self: &Rc<Self>, dir: PathBuf) {
+        let id = self.serial.get() + 1;
+        self.serial.set(id);
+        let label = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .width_chars(12)
+            .max_width_chars(20)
+            .xalign(0.)
+            .build();
+        label.add_css_class("tab-label");
+        let pill = gtk::Box::new(Horizontal, 2);
+        pill.add_css_class("tab-pill");
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("tab-close-btn");
+        close.set_tooltip_text(Some("关闭标签 (Ctrl+W)"));
+        pill.append(&label);
+        pill.append(&close);
+        let browser = self;
+        let click = gtk::GestureClick::new();
+        click.set_button(0);
+        click.connect_pressed(glib::clone!(
+            #[weak]
+            browser,
+            move |gesture, _, _, _| {
+                match gesture.current_button() {
+                    1 => browser.activate(id),
+                    2 => {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                        browser.close(id);
+                    }
+                    _ => (),
+                }
+            }
+        ));
+        pill.add_controller(click);
+        close.connect_clicked(glib::clone!(
+            #[weak]
+            browser,
+            move |_| browser.close(id)
+        ));
+        let callbacks = TabCallbacks {
+            on_title_changed: Box::new(glib::clone!(
+                #[weak]
+                browser,
+                move |id, name| {
+                    if browser.active.get() == id {
+                        browser.title(&name);
+                    }
+                    let pages = browser.pages.borrow();
+                    if let Some(page) = pages.iter().find(|p| p.tab.id == id) {
+                        page.label.set_label(&name);
+                        page.pill
+                            .set_tooltip_text(Some(&page.tab.current_dir().to_string_lossy()));
+                    }
+                }
+            )),
+            on_status_changed: Box::new(glib::clone!(
+                #[weak]
+                browser,
+                move || {
+                    if browser.active.get() == id {
+                        browser.update_status();
+                    }
+                }
+            )),
+            on_toast: Box::new(glib::clone!(
+                #[weak]
+                browser,
+                move |text| browser.notify(&text)
+            )),
+            on_open_new_tab: Box::new(glib::clone!(
+                #[weak]
+                browser,
+                move |dir| browser.open(dir)
+            )),
+            on_quicklook: Box::new(glib::clone!(
+                #[weak]
+                browser,
+                move |items, index| {
+                    let preview = browser.preview.get_or_init(|| {
+                        let ql = QuickLook::new(browser.state.clone());
+                        browser.overlay.add_overlay(&ql.root);
+                        ql.set_on_close_focus(glib::clone!(
+                            #[weak]
+                            browser,
+                            move || browser.current().focus_content()
+                        ));
+                        ql
+                    });
+                    preview.open(items, index);
+                }
+            )),
+            on_thumb_size_changed: Box::new(glib::clone!(
+                #[weak]
+                browser,
+                move |size| {
+                    for p in browser.pages.borrow().iter() {
+                        p.tab.apply_thumb_size(size);
+                    }
+                }
+            )),
+        };
+        let tab = TabView::new(id, dir, self.state.clone(), Rc::new(callbacks));
+        label.set_label(&tab.title());
+        pill.set_tooltip_text(Some(&tab.current_dir().to_string_lossy()));
+        self.strip.append(&pill);
+        self.stack.add_child(&tab.root);
+        self.pages.borrow_mut().push(Page { tab, pill, label });
+        self.activate(id);
+    }
+
+    fn title(&self, name: &str) {
+        if let Some(win) = self.window.upgrade() {
+            win.set_title(Some(&format!("{name} — hfile")));
+        }
+    }
+
+    fn activate(&self, id: u64) {
+        self.active.set(id);
+        if let Some(ql) = self.preview.get() {
+            ql.close();
+        }
+        for page in self.pages.borrow().iter() {
+            if page.tab.id == id {
+                page.pill.add_css_class("active");
+                self.stack.set_visible_child(&page.tab.root);
+                self.title(&page.tab.title());
+                page.tab.focus_content();
+                let pill = page.pill.clone();
+                self.strip.add_tick_callback(move |strip, _| {
+                    if let Some(scroll) = strip
+                        .ancestor(gtk::ScrolledWindow::static_type())
+                        .and_downcast::<gtk::ScrolledWindow>()
+                    {
+                        if let Some(bounds) = pill.compute_bounds(strip) {
+                            let x = bounds.x() as f64;
+                            scroll
+                                .hadjustment()
+                                .clamp_page(x, x + bounds.width() as f64);
+                        }
+                    }
+                    glib::ControlFlow::Break
+                });
+            } else {
+                page.pill.remove_css_class("active");
+            }
+        }
+        self.update_status();
+    }
+
+    fn close(&self, id: u64) {
+        let mut pages = self.pages.borrow_mut();
+        let Some(index) = pages.iter().position(|p| p.tab.id == id) else {
+            return;
+        };
+        if pages.len() == 1 {
+            drop(pages);
+            if let Some(win) = self.window.upgrade() {
+                win.close();
+            }
+            return;
+        }
+        let page = pages.remove(index);
+        let next = pages[index.min(pages.len() - 1)].tab.id;
+        drop(pages);
+        if self.active.get() == id {
+            self.activate(next);
+        }
+        self.stack.remove(&page.tab.root);
+        self.strip.remove(&page.pill);
+    }
+
+    fn cycle(&self, reverse: bool) {
+        let pages = self.pages.borrow();
+        let pos = pages
+            .iter()
+            .position(|p| p.tab.id == self.active.get())
+            .unwrap();
+        let delta = if reverse { pages.len() - 1 } else { 1 };
+        self.activate(pages[(pos + delta) % pages.len()].tab.id);
+    }
+
+    fn update_status(&self) {
+        self.status.set_label(&self.current().status_summary());
+    }
+
+    fn notify(self: &Rc<Self>, text: &str) {
+        if let Some(old) = self.toast_timer.take() {
+            old.remove();
+        }
+        self.toast.set_label(text);
+        self.toast.set_visible(true);
+        let browser = self;
+        self.toast_timer.replace(Some(glib::timeout_add_local_once(
+            Duration::from_millis(2200),
+            glib::clone!(
+                #[weak]
+                browser,
+                move || {
+                    browser.toast_timer.take();
+                    browser.toast.set_visible(false);
+                }
+            ),
+        )));
+    }
+
+    fn refresh(&self) {
+        self.state.save_config();
+        for p in self.pages.borrow().iter() {
+            p.tab.rebuild_list_model();
+        }
+    }
+
+    fn set_show_hidden(&self, show: bool) {
+        self.state.config.borrow_mut().show_hidden = show;
+        self.refresh();
+    }
+
+    fn settings(self: &Rc<Self>) -> gtk::Popover {
+        let browser = self;
+        let cfg = self.state.config.borrow();
+        let pop = gtk::Popover::new();
+        pop.add_css_class("glass-popover");
+        let panel = gtk::Box::new(Vertical, 8);
+        panel.set_width_request(232);
+        let sort = gtk::DropDown::from_strings(&["按名称", "按修改时间", "按大小", "按类型"]);
+        let keys = [SortBy::Name, SortBy::Modified, SortBy::Size, SortBy::Kind];
+        sort.set_selected(keys.iter().position(|key| *key == cfg.sort_by).unwrap() as u32);
+        sort.connect_selected_notify(glib::clone!(
+            #[weak]
+            browser,
+            move |d| {
+                browser.state.config.borrow_mut().sort_by = keys[d.selected() as usize];
+                browser.refresh();
+            }
+        ));
+        panel.append(&sort);
+        let reverse = gtk::CheckButton::with_label("降序");
+        reverse.set_active(!cfg.sort_asc);
+        reverse.connect_toggled(glib::clone!(
+            #[weak]
+            browser,
+            move |b| {
+                browser.state.config.borrow_mut().sort_asc = !b.is_active();
+                browser.refresh();
+            }
+        ));
+        panel.append(&reverse);
+        let hidden = gtk::CheckButton::with_label("显示隐藏文件   Ctrl+H");
+        hidden.set_active(cfg.show_hidden);
+        hidden.connect_toggled(glib::clone!(
+            #[weak]
+            browser,
+            move |b| browser.set_show_hidden(b.is_active())
+        ));
+        panel.append(&hidden);
+        panel.append(&gtk::Separator::new(Horizontal));
+        let glass = gtk::CheckButton::with_label("透明玻璃");
+        glass.set_active(cfg.glass_enabled);
+        let opacity = gtk::Scale::with_range(Horizontal, 55., 100., 1.);
+        opacity.add_css_class("glass-scale");
+        opacity.set_draw_value(true);
+        opacity.set_value_pos(gtk::PositionType::Right);
+        opacity.set_format_value_func(|_, v| format!("{v:.0}%"));
+        opacity.set_value(cfg.opacity * 100.);
+        glass
+            .bind_property("active", &opacity, "sensitive")
+            .sync_create()
+            .build();
+        glass.connect_toggled(glib::clone!(
+            #[weak]
+            browser,
+            move |b| {
+                browser.state.config.borrow_mut().glass_enabled = b.is_active();
+                browser.state.apply_theme_css();
+                browser.state.save_config();
+            }
+        ));
+        opacity.connect_value_changed(glib::clone!(
+            #[weak]
+            browser,
+            move |s| {
+                browser.state.config.borrow_mut().opacity = s.value() / 100.;
+                browser.state.apply_theme_css();
+            }
+        ));
+        pop.connect_closed(glib::clone!(
+            #[weak]
+            browser,
+            move |_| browser.state.save_config()
+        ));
+        panel.append(&glass);
+        panel.append(&opacity);
+        let clear = gtk::Button::with_label("清理预览缓存");
+        clear.add_css_class("glass-btn");
+        clear.connect_clicked(glib::clone!(
+            #[weak]
+            browser,
+            #[weak]
+            pop,
+            move |_| {
+                pop.popdown();
+                browser.state.mem_cache.borrow_mut().clear();
+                glib::spawn_future_local(async move {
+                    if let Ok(n) = gtk::gio::spawn_blocking(thumb::clear_cache).await {
+                        browser.notify(&format!("已清理 {}", format_size(n)));
+                    }
+                });
+            }
+        ));
+        panel.append(&clear);
+        pop.set_child(Some(&panel));
+        pop
+    }
+
+    fn key(self: &Rc<Self>, key: gdk::Key, mods: gdk::ModifierType) -> bool {
+        use gdk::{Key as K, ModifierType as M};
+        let key = key.to_lower();
+        let ctrl = mods.contains(M::CONTROL_MASK);
+        let shift = mods.contains(M::SHIFT_MASK);
+        let alt = mods.contains(M::ALT_MASK);
+        let Some(win) = self.window.upgrade() else {
+            return false;
+        };
+        let focus = gtk::prelude::GtkWindowExt::focus(&win);
+        if focus
+            .as_ref()
+            .is_some_and(|w| w.ancestor(gtk::Popover::static_type()).is_some())
+        {
+            return false;
+        }
+        if let Some(ql) = self.preview.get().filter(|q| q.is_open()) {
+            match key {
+                K::Escape | K::space => ql.close(),
+                K::w if ctrl => self.close(self.active.get()),
+                K::t if ctrl => self.duplicate(),
+                K::Tab | K::ISO_Left_Tab if ctrl => self.cycle(shift),
+                K::Left => ql.step(-1),
+                K::Right => ql.step(1),
+                K::plus | K::equal => ql.zoom_in(),
+                K::minus => ql.zoom_out(),
+                K::_0 => ql.zoom_reset(),
+                K::m => ql.toggle_video_mute(),
+                K::p => ql.toggle_video_play(),
+                _ => return false,
+            }
+            return true;
+        }
+        let tab = self.current();
+        let editing = focus.is_some_and(|w| w.is::<gtk::Editable>());
+        match (ctrl, alt, key) {
+            (true, false, K::t) => self.duplicate(),
+            (true, false, K::w) => self.close(tab.id),
+            (true, false, K::Tab | K::ISO_Left_Tab) => self.cycle(shift),
+            (true, false, K::l) => tab.focus_path_entry(),
+            (true, false, K::f) => tab.focus_search(),
+            (true, false, K::h) => {
+                let show = !self.state.config.borrow().show_hidden;
+                self.set_show_hidden(show);
+            }
+            _ if editing => return false,
+            (false, true, K::Left) => tab.go_back(),
+            (false, true, K::Right) => tab.go_forward(),
+            (false, true, K::Up) | (false, false, K::BackSpace) => tab.go_up(),
+            (true, false, K::a) => tab.select_all(),
+            (true, false, K::c) if shift => tab.copy_paths_as_text(),
+            (true, false, K::c) => tab.copy_or_cut(false),
+            (true, false, K::x) => tab.copy_or_cut(true),
+            (true, false, K::v) => tab.paste(),
+            (true, false, K::n) if shift => tab.prompt_new_folder(Some(win.upcast_ref())),
+            (false, false, K::F2) => tab.prompt_rename(Some(win.upcast_ref())),
+            (false, false, K::F4) => tab.open_terminal_here(),
+            (false, false, K::F5) | (true, false, K::r) => tab.reload(),
+            (false, false, K::Delete) => tab.trash_selected(),
+            (false, false, K::space) => tab.trigger_quicklook(),
+            _ => return false,
+        }
+        true
+    }
+}

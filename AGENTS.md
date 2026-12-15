@@ -1,0 +1,31 @@
+# hfile 项目指南
+
+hfile 是独立的 Rust + GTK4 文件管理器，主要面向 Ubuntu GNOME X11。运行 `hfile [目录]`，不传目录时打开主目录。核心体验是快速启动、大图目录流畅滚动、视频悬停预览和空格 Quick Look。
+
+## 必须遵守
+
+- **图片、视频预览和交互流畅度优先。** 冷启动目标 < 80 ms；常驻 RSS 30–50 MiB 仅为参考，不是验收硬门槛。不得为压低 RSS 强制使用 Cairo、禁用 GPU 渲染或强制视频软解。尊重用户显式设置的渲染器，不写死显卡或解码器。
+- **浏览不落盘到外部。** 所有应用配置和预览缓存都放在 `~/.hfile/`，可用 `$HFILE_HOME` 覆盖。不得向浏览目录或 `~/.cache/thumbnails` 写缓存。启动终端和外部应用时还原 hfile 覆盖的环境变量。
+- **不接管系统文件管理器。** 仅安装 `~/.local/bin/hfile` 和 `~/.local/share/applications/hfile.desktop`，不改 `inode/directory` 默认关联，不注册 D-Bus `FileManager1`。不实现向外部应用拖出文件（XDnD source）。
+- **浅色玻璃风只作用于本应用。** 在系统深色主题下也要保证菜单、文本预览和失焦窗口可读，不修改 GNOME 全局设置。
+
+## 代码索引
+
+| 入口 | 职责 |
+| --- | --- |
+| [src/main.rs](src/main.rs) · [src/config.rs](src/config.rs) | CLI、GTK 启动、渲染与主题选择、配置持久化及缓存根目录 |
+| [src/ui/window.rs](src/ui/window.rs) | 顶栏标签页、设置菜单、快捷键、Toast、Quick Look 入口 |
+| [src/ui/tab.rs](src/ui/tab.rs) · [src/model.rs](src/model.rs) | 导航、过滤、选择、网格/列表复用、视口调度、悬停和文件项模型 |
+| [src/thumb.rs](src/thumb.rs) | LIFO 工作队列、图片缩放、FFmpeg 抽帧、取消、HTH/HTS 磁盘缓存与裁剪 |
+| [src/ui/mod.rs](src/ui/mod.rs) · [assets/style.css](assets/style.css) | 共享状态、内存 LRU、后台结果回传、动态 CSS 和玻璃样式 |
+| [src/ui/quicklook.rs](src/ui/quicklook.rs) | 窗口内浮层、原图解码与缩放、GTK/GStreamer 视频播放、文本预览 |
+| [src/fs_ops.rs](src/fs_ops.rs) | 目录扫描、自然排序、文件操作、剪贴板格式、默认应用与终端启动 |
+| [Cargo.toml](Cargo.toml) · [install.sh](install.sh) | 依赖、Release 配置、Ubuntu 运行库探测及用户级安装 |
+
+## 开发与验证
+
+- 在项目根目录执行 `cargo fmt --check`。GTK 4.14+ 开发依赖可用时，运行 `cargo test --release --locked` 和 `cargo build --release --locked`。仅在需要安装时执行 `./install.sh`；缺少 `gtk4.pc` 时，脚本可用本机已安装的 Ubuntu 运行库临时构建，不改系统软件源。
+- **性能改动**：用 Release 版和同一批大图、相同窗口尺寸及滚动路径对比，区分冷缓存和热缓存。记录实际渲染器、帧间隔 P95 和 RSS；视频硬解以实际解码器和播放进度为准，不以显卡型号或插件已安装代替验证。
+- **缩略图改动**：GTK 的 `bind` 不等于可见。只为进入视口的项提交任务，移出或解绑时取消；目录任务按标签页隔离。验证滚动、缩放、切换标签页后无错图，视频播放等无关重绘不重复扫描视口。
+- **界面改动**：反复打开设置菜单并交替使用勾选框和 `Ctrl+H`，确认状态同步且无 GTK Critical。修改预览时检查悬停移出取消、空格开关、方向键切换与关闭后停止播放。
+- **测试隔离**：用独立临时目录分别存放 `$HFILE_HOME` 和测试媒体，文件操作仅用临时样本。浏览测试前后比对媒体目录和 `~/.cache/thumbnails`；安装前后用 `xdg-mime query default inode/directory` 确认默认关联未变。测试结束清理临时进程和目录。

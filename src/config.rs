@@ -1,0 +1,157 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewMode {
+    Grid,
+    List,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortBy {
+    Name,
+    Modified,
+    Size,
+    Kind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub glass_enabled: bool,
+    pub opacity: f64,
+    pub view_mode: ViewMode,
+    pub thumb_size: u32,
+    pub sort_by: SortBy,
+    pub sort_asc: bool,
+    pub dirs_first: bool,
+    pub show_hidden: bool,
+    pub cache_max_mb: u64,
+    pub window_width: i32,
+    pub window_height: i32,
+    pub terminal_cmd: String,
+    pub pinned_paths: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            glass_enabled: true,
+            opacity: 0.86,
+            view_mode: ViewMode::Grid,
+            thumb_size: 168,
+            sort_by: SortBy::Name,
+            sort_asc: true,
+            dirs_first: true,
+            show_hidden: false,
+            cache_max_mb: 512,
+            window_width: 1240,
+            window_height: 800,
+            terminal_cmd: String::new(),
+            pinned_paths: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn home_dir() -> PathBuf {
+        if let Some(val) = std::env::var_os("HFILE_HOME") {
+            if !val.is_empty() {
+                return PathBuf::from(val);
+            }
+        }
+        let user_home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        user_home.join(".hfile")
+    }
+
+    pub fn config_path() -> PathBuf {
+        Self::home_dir().join("config.toml")
+    }
+
+    pub fn thumb_cache_dir() -> PathBuf {
+        Self::home_dir().join("cache").join("thumb")
+    }
+
+    pub fn strip_cache_dir() -> PathBuf {
+        Self::home_dir().join("cache").join("strip")
+    }
+
+    pub fn ensure_dirs() -> std::io::Result<()> {
+        fs::create_dir_all(Self::thumb_cache_dir())?;
+        fs::create_dir_all(Self::strip_cache_dir())?;
+        Ok(())
+    }
+
+    pub fn load() -> Self {
+        let _ = Self::ensure_dirs();
+        let path = Self::config_path();
+        match fs::read_to_string(&path) {
+            Ok(text) => {
+                let mut cfg: Config = toml::from_str(&text).unwrap_or_default();
+                cfg.sanitize();
+                cfg
+            }
+            Err(_) => {
+                let cfg = Config::default();
+                let _ = cfg.save();
+                cfg
+            }
+        }
+    }
+
+    pub fn sanitize(&mut self) {
+        self.opacity = self.opacity.clamp(0.55, 1.0);
+        self.thumb_size = self.thumb_size.clamp(96, 320);
+        self.cache_max_mb = self.cache_max_mb.clamp(64, 8192);
+        self.window_width = self.window_width.clamp(640, 3840);
+        self.window_height = self.window_height.clamp(420, 2160);
+    }
+
+    pub fn effective_opacity(&self) -> f64 {
+        if self.glass_enabled {
+            self.opacity.clamp(0.55, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let dir = Self::home_dir();
+        fs::create_dir_all(&dir)?;
+        let path = Self::config_path();
+        let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
+        let text = toml::to_string_pretty(self).map_err(|e| std::io::Error::other(e))?;
+        fs::write(&tmp, text)?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    pub fn default_start_dir() -> PathBuf {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(|| PathBuf::from("/"))
+    }
+}
+
+pub fn user_home() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+pub fn shorten_home(path: &Path) -> String {
+    let home = user_home();
+    if let Ok(rel) = path.strip_prefix(&home) {
+        if rel.as_os_str().is_empty() {
+            return "~".to_string();
+        }
+        return format!("~/{}", rel.display());
+    }
+    path.display().to_string()
+}

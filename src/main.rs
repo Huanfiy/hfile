@@ -1,0 +1,92 @@
+mod config;
+mod fs_ops;
+mod model;
+mod thumb;
+mod ui;
+
+use config::Config;
+use gtk4::{gdk, gio, glib, prelude::*};
+use std::{ffi::OsString, path::PathBuf, sync::OnceLock};
+
+// Restore the caller's environment when launching other applications.
+static ORIGINAL_ENV: OnceLock<Vec<(&'static str, Option<OsString>)>> = OnceLock::new();
+
+fn setup_runtime() {
+    let mut overrides: Vec<(&'static str, OsString)> = vec![
+        (
+            "GST_REGISTRY_1_0",
+            Config::home_dir().join("cache/gstreamer.bin").into(),
+        ),
+        ("MESA_SHADER_CACHE_DISABLE", "true".into()),
+        ("__GL_SHADER_DISK_CACHE", "0".into()),
+        ("CUDA_CACHE_DISABLE", "1".into()),
+    ];
+    // On GTK 4.14/X11, GL had lower grid scroll latency than the default NGL.
+    // Don't select a GPU, override an explicit renderer, or change GStreamer ranks.
+    if gtk4::minor_version() == 14
+        && std::env::var("XDG_SESSION_TYPE").as_deref() == Ok("x11")
+        && std::env::var_os("GSK_RENDERER").is_none()
+    {
+        overrides.push(("GSK_RENDERER", "gl".into()));
+    }
+    ORIGINAL_ENV.get_or_init(|| {
+        overrides
+            .into_iter()
+            .map(|(key, value)| {
+                let old = std::env::var_os(key);
+                std::env::set_var(key, value);
+                (key, old)
+            })
+            .collect()
+    });
+    // Keep large temporary decode buffers out of glibc's per-worker arenas.
+    #[cfg(target_env = "gnu")]
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
+fn main() -> glib::ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    let dir = match args.next() {
+        Some(arg) if arg == "--help" || arg == "-h" => {
+            println!("Usage: hfile [DIRECTORY]");
+            return glib::ExitCode::SUCCESS;
+        }
+        Some(arg) => PathBuf::from(arg),
+        None => Config::default_start_dir(),
+    };
+    if args.next().is_some() || !dir.is_dir() {
+        eprintln!("Usage: hfile [DIRECTORY] (expected one existing directory)");
+        return glib::ExitCode::FAILURE;
+    }
+    let dir = dir.canonicalize().unwrap_or(dir);
+    setup_runtime();
+    let config = Config::load();
+    thumb::spawn_lazy_cache_prune(config.cache_max_mb);
+    glib::set_prgname(Some("hfile"));
+    let app = gtk4::Application::builder()
+        .application_id("com.huanfly.hfile")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.connect_startup(|_| {
+        let settings = gtk4::Settings::default().unwrap();
+        settings.set_gtk_application_prefer_dark_theme(false);
+        // A named dark theme stays dark even when the variant preference is off.
+        if let Some(theme) = settings.gtk_theme_name() {
+            if let Some(light) = theme.strip_suffix("-dark") {
+                settings.set_gtk_theme_name(Some(light));
+            }
+        }
+    });
+    app.connect_activate(move |app| {
+        let state = ui::AppState::new(config.clone());
+        gtk4::style_context_add_provider_for_display(
+            &gdk::Display::default().unwrap(),
+            &state.css_provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        ui::window::present(app, state, dir.clone());
+    });
+    app.run_with_args(&["hfile"])
+}
