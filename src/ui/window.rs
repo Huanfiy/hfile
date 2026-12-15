@@ -88,7 +88,8 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
     let status = gtk::Label::builder()
         .xalign(0.)
         .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .single_line_mode(true)
+        .ellipsize(gtk::pango::EllipsizeMode::Middle)
         .build();
     status.add_css_class("status-text");
     let bar = gtk::Box::new(Horizontal, 12);

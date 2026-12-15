@@ -20,7 +20,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 struct GridCell {
-    card: gtk4::Box,
     thumb_frame: gtk4::Overlay,
     picture: gtk4::Picture,
     fallback_icon: gtk4::Image,
@@ -28,7 +27,6 @@ struct GridCell {
     kind_badge: gtk4::Label,
     scrub_bar: gtk4::ProgressBar,
     name_label: gtk4::Label,
-    meta_label: gtk4::Label,
     bound_item: Option<FileItem>,
     thumb_signal: Option<glib::SignalHandlerId>,
     thumb_cancel: Option<Arc<AtomicBool>>,
@@ -76,10 +74,10 @@ impl GridCell {
     }
 
     fn apply_thumb_size(&self, size: u32) {
-        let w = size as i32;
-        let h = ((size as f64) * 0.76).round() as i32;
-        self.thumb_frame.set_size_request(w, h.max(76));
-        self.card.set_size_request(w + 16, -1);
+        let width = size as i32;
+        self.thumb_frame.set_size_request(width, width * 2 / 3);
+        self.fallback_icon
+            .set_pixel_size((width * 2 / 5).clamp(36, 72));
     }
 
     fn refresh_visual(&self, item: &FileItem) {
@@ -104,7 +102,7 @@ impl GridCell {
             self.kind_badge.set_visible(false);
         } else {
             self.video_badge.set_visible(false);
-            if !item.is_dir() && !item.ext_lower().is_empty() && item.texture().is_none() {
+            if !item.supports_thumb() && !item.ext_lower().is_empty() {
                 self.kind_badge.set_label(&item.ext_lower().to_uppercase());
                 self.kind_badge.set_visible(true);
             } else {
@@ -399,6 +397,13 @@ impl TabView {
         };
         if sel_items.is_empty() {
             format!("共 {} 项{}", total, filter_part)
+        } else if let [item] = sel_items.as_slice() {
+            let size = match (item.is_dir(), item.size()) {
+                (true, _) => String::new(),
+                (false, bytes) if bytes < 1024 => format!("{}  ·  ", format_size(bytes)),
+                (false, bytes) => format!("{}（{} 字节）  ·  ", format_size(bytes), bytes),
+            };
+            format!("共 {total} 项  ·  {size}{}{filter_part}", item.name())
         } else {
             let total_bytes: u64 = sel_items
                 .iter()
@@ -1283,17 +1288,9 @@ impl TabView {
             picture.set_visible(false);
 
             let fallback_icon = gtk4::Image::new();
-            fallback_icon.set_pixel_size(44);
             fallback_icon.set_halign(gtk4::Align::Center);
             fallback_icon.set_valign(gtk4::Align::Center);
-
-            let frame_bg = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-            frame_bg.set_hexpand(true);
-            frame_bg.set_vexpand(true);
-            frame_bg.append(&fallback_icon);
-            fallback_icon.set_vexpand(true);
-
-            thumb_frame.set_child(Some(&frame_bg));
+            thumb_frame.set_child(Some(&fallback_icon));
             thumb_frame.add_overlay(&picture);
 
             let video_badge = gtk4::Label::new(None);
@@ -1320,22 +1317,28 @@ impl TabView {
             let name_label = gtk4::Label::new(None);
             name_label.add_css_class("card-name");
             name_label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
-            name_label.set_lines(2);
-            name_label.set_wrap(true);
-            name_label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
-            name_label.set_justify(gtk4::Justification::Center);
-            name_label.set_max_width_chars(18);
-
-            let meta_label = gtk4::Label::new(None);
-            meta_label.add_css_class("card-meta");
-            meta_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+            name_label.set_single_line_mode(true);
+            // The thumbnail sets the column width. The label fills it without widening it.
+            name_label.set_max_width_chars(1);
+            card.set_has_tooltip(true);
+            card.connect_query_tooltip(glib::clone!(
+                #[weak]
+                name_label,
+                #[upgrade_or]
+                false,
+                move |_, _, _, _, tooltip| {
+                    if !name_label.layout().is_ellipsized() {
+                        return false;
+                    }
+                    tooltip.set_text(Some(&name_label.text()));
+                    true
+                }
+            ));
 
             card.append(&thumb_frame);
             card.append(&name_label);
-            card.append(&meta_label);
 
             let cell = Rc::new(RefCell::new(GridCell {
-                card: card.clone(),
                 thumb_frame,
                 picture,
                 fallback_icon,
@@ -1343,7 +1346,6 @@ impl TabView {
                 kind_badge,
                 scrub_bar,
                 name_label,
-                meta_label,
                 bound_item: None,
                 thumb_signal: None,
                 thumb_cancel: None,
@@ -1450,25 +1452,18 @@ impl TabView {
             cell.apply_thumb_size(tab.state.config.borrow().thumb_size);
 
             cell.name_label.set_label(&item.name());
-            if item.name().chars().count() > 18 {
-                cell.card.set_tooltip_text(Some(&item.name()));
-            } else {
-                cell.card.set_tooltip_text(None);
-            }
 
             if item.is_dir() {
                 cell.thumb_frame.add_css_class("folder-frame");
                 cell.fallback_icon.set_icon_name(Some("folder-symbolic"));
                 cell.fallback_icon.add_css_class("folder-glyph");
                 cell.fallback_icon.remove_css_class("file-glyph");
-                cell.meta_label.set_label("文件夹");
             } else {
                 cell.thumb_frame.remove_css_class("folder-frame");
                 cell.fallback_icon
                     .set_icon_name(Some(item.kind().icon_name()));
                 cell.fallback_icon.remove_css_class("folder-glyph");
                 cell.fallback_icon.add_css_class("file-glyph");
-                cell.meta_label.set_label(&format_size(item.size()));
             }
             cell.refresh_visual(&item);
 
@@ -1773,7 +1768,8 @@ impl TabView {
         };
         if self.grid_view.is_mapped() {
             let size = self.state.config.borrow().thumb_size;
-            let cols = (self.grid_view.width() as u32 / (size + 24)).clamp(2, 16);
+            // Bound overscan without duplicating CSS padding; GTK fits the actual columns.
+            let cols = (self.grid_view.width() as u32 / size).clamp(2, 16);
             if cols != self.grid_view.max_columns() {
                 self.grid_view.set_max_columns(cols);
             }

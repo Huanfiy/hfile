@@ -218,14 +218,15 @@ listview.hfile-list {
 }
 
 gridview.hfile-grid {
-    padding: 6px 12px 14px 12px;
+    padding: 4px 8px 8px;
+    border-spacing: 0;
 }
 
 gridview.hfile-grid > child {
     background: transparent;
-    border-radius: 14px;
+    border-radius: 11px;
     padding: 4px;
-    margin: 2px;
+    margin: 0;
 }
 
 gridview.hfile-grid > child:hover,
@@ -235,36 +236,37 @@ gridview.hfile-grid > child:focus {
     outline: none;
 }
 
-.file-card {
+/* Yaru adds margins and spacing to every box inside a grid child. */
+gridview.hfile-grid > child .file-card {
+    margin: 0;
+    border-spacing: 0;
     background: rgba(255, 255, 255, __CARD_ALPHA__);
-    border: 1px solid rgba(255, 255, 255, 0.72);
-    border-radius: 13px;
-    padding: 8px 8px 7px 8px;
-    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
-    transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+    border: 1px solid rgba(255, 255, 255, 0.78);
+    border-radius: 11px;
+    padding: 4px;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    transition: background-color 100ms ease, border-color 100ms ease;
 }
 
 gridview.hfile-grid > child:hover .file-card {
     background: rgba(255, 255, 255, 0.88);
     border-color: rgba(59, 130, 246, 0.30);
-    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.09);
 }
 
 gridview.hfile-grid > child:selected .file-card {
-    background: rgba(219, 234, 254, 0.85);
-    border: 1.5px solid rgba(37, 99, 235, 0.72);
-    box-shadow: 0 4px 14px rgba(37, 99, 235, 0.14);
+    background: rgba(219, 234, 254, 0.97);
+    border-color: #3b82f6;
+    box-shadow: inset 0 0 0 1px #3b82f6;
 }
 
 .thumb-frame {
     background: rgba(241, 245, 249, 0.65);
-    border-radius: 9px;
-    border: 1px solid rgba(15, 23, 42, 0.05);
+    border-radius: 7px;
 }
 
 .thumb-frame.folder-frame {
     background: linear-gradient(135deg, rgba(239, 246, 255, 0.85), rgba(219, 234, 254, 0.65));
-    border-color: rgba(59, 130, 246, 0.14);
 }
 
 .folder-glyph {
@@ -279,12 +281,11 @@ gridview.hfile-grid > child:selected .file-card {
     font-size: 12px;
     font-weight: 500;
     color: #0f172a;
-    margin-top: 6px;
+    margin: 4px 2px 0;
 }
 
-.card-meta {
-    font-size: 10.5px;
-    color: #64748b;
+gridview.hfile-grid > child:selected .card-name {
+    color: #1e40af;
 }
 
 /* Video badges & hover scrub indicator */
