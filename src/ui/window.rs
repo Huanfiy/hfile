@@ -501,9 +501,9 @@ impl Browser {
             on_thumb_size_changed: Box::new(glib::clone!(
                 #[weak]
                 browser,
-                move |size| {
+                move || {
                     for tab in browser.pages.borrow().iter().filter_map(|p| p.tab.as_ref()) {
-                        tab.apply_thumb_size(size);
+                        tab.apply_grid_zoom();
                     }
                 }
             )),

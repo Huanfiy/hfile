@@ -33,6 +33,7 @@ pub struct Config {
     pub opacity: f64,
     pub view_mode: ViewMode,
     pub thumb_size: u32,
+    pub grid_columns: Option<u32>,
     pub folder_preview_percent: u32,
     pub folder_preview_delay_ms: u32,
     pub sort_by: SortBy,
@@ -54,6 +55,7 @@ impl Default for Config {
             opacity: 0.86,
             view_mode: ViewMode::Grid,
             thumb_size: 168,
+            grid_columns: None,
             folder_preview_percent: 60,
             folder_preview_delay_ms: 150,
             sort_by: SortBy::Name,
@@ -70,6 +72,9 @@ impl Default for Config {
 }
 
 impl Config {
+    pub const MIN_THUMB: u32 = 96;
+    // End of the automatic density range; larger zoom levels persist a column count.
+    pub const AUTO_THUMB_LIMIT: u32 = 320;
     pub const MIN_PREVIEW_PERCENT: u32 = 30;
     pub const MAX_PREVIEW_DELAY_MS: u32 = 1000;
 
@@ -122,7 +127,10 @@ impl Config {
 
     pub fn sanitize(&mut self) {
         self.opacity = self.opacity.clamp(0.55, 1.0);
-        self.thumb_size = self.thumb_size.clamp(96, 320);
+        self.thumb_size = self
+            .thumb_size
+            .clamp(Self::MIN_THUMB, Self::AUTO_THUMB_LIMIT);
+        self.grid_columns = self.grid_columns.filter(|&n| n > 0);
         self.folder_preview_percent = self
             .folder_preview_percent
             .clamp(Self::MIN_PREVIEW_PERCENT, 100);

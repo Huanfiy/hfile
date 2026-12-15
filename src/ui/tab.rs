@@ -1,4 +1,7 @@
 mod folder_peek;
+mod grid_zoom;
+
+use grid_zoom::GridLayout;
 
 use super::{background, worker_reply};
 use crate::config::{shorten_home, user_home, ViewMode};
@@ -21,6 +24,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+struct ThumbRequest {
+    edge: u32,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for ThumbRequest {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 struct GridCell {
     thumb_frame: gtk4::Overlay,
     picture: gtk4::Picture,
@@ -31,7 +45,7 @@ struct GridCell {
     name_label: gtk4::Label,
     bound_item: Option<FileItem>,
     thumb_signal: Option<glib::SignalHandlerId>,
-    thumb_cancel: Option<Arc<AtomicBool>>,
+    thumb_request: Option<ThumbRequest>,
     hover_cancel: Option<Arc<crate::thumb::HoverCancel>>,
     hover_timer: Option<glib::SourceId>,
     strip_timer: Option<glib::SourceId>,
@@ -62,9 +76,7 @@ impl GridCell {
 
     fn unbind(&mut self) {
         self.stop_hover();
-        if let Some(c) = self.thumb_cancel.take() {
-            c.store(true, Ordering::Relaxed);
-        }
+        self.thumb_request = None;
         if let (Some(item), Some(sig)) = (self.bound_item.take(), self.thumb_signal.take()) {
             item.disconnect(sig);
         }
@@ -75,9 +87,26 @@ impl GridCell {
         self.kind_badge.set_visible(false);
     }
 
-    fn apply_thumb_size(&self, size: u32) {
-        let width = size as i32;
-        self.thumb_frame.set_size_request(width, width * 2 / 3);
+    fn apply_grid_layout(&self, layout: GridLayout) {
+        let width = layout.width as i32;
+        // In column mode let GTK distribute the available width, even when
+        // shrinking a window whose previous allocation was much wider.
+        let minimum = if layout.large {
+            crate::config::Config::MIN_THUMB as i32
+        } else {
+            width
+        };
+        let height = if layout.columns == 1 {
+            width * 9 / 16
+        } else {
+            width * 2 / 3
+        };
+        self.thumb_frame.set_size_request(minimum, height);
+        self.picture.set_content_fit(if layout.large {
+            gtk4::ContentFit::Contain
+        } else {
+            gtk4::ContentFit::Cover
+        });
         self.fallback_icon
             .set_pixel_size((width * 2 / 5).clamp(36, 72));
     }
@@ -123,14 +152,12 @@ struct ListCell {
     mtime_label: gtk4::Label,
     bound_item: Option<FileItem>,
     thumb_signal: Option<glib::SignalHandlerId>,
-    thumb_cancel: Option<Arc<AtomicBool>>,
+    thumb_request: Option<ThumbRequest>,
 }
 
 impl ListCell {
     fn unbind(&mut self) {
-        if let Some(c) = self.thumb_cancel.take() {
-            c.store(true, Ordering::Relaxed);
-        }
+        self.thumb_request = None;
         if let (Some(item), Some(sig)) = (self.bound_item.take(), self.thumb_signal.take()) {
             item.disconnect(sig);
         }
@@ -159,7 +186,7 @@ pub struct TabCallbacks {
     pub on_open_new_tab: Box<dyn Fn(PathBuf)>,
     pub on_pin: Box<dyn Fn(PathBuf, bool)>,
     pub on_quicklook: Box<dyn Fn(Vec<FileMeta>, usize)>,
-    pub on_thumb_size_changed: Box<dyn Fn(u32)>,
+    pub on_thumb_size_changed: Box<dyn Fn()>,
 }
 
 pub struct TabView {
@@ -178,6 +205,7 @@ pub struct TabView {
     grid_scroll: gtk4::ScrolledWindow,
     list_scroll: gtk4::ScrolledWindow,
     grid_view: gtk4::GridView,
+    grid_layout: Cell<GridLayout>,
     list_view: gtk4::ListView,
     empty_title: gtk4::Label,
     empty_sub: gtk4::Label,
@@ -287,8 +315,12 @@ impl TabView {
             gtk4::GridView::new(None::<gtk4::SelectionModel>, Some(grid_factory.clone()));
         grid_view.add_css_class("hfile-grid");
         grid_view.set_enable_rubberband(true);
-        grid_view.set_min_columns(2);
-        grid_view.set_max_columns(6);
+        let grid_layout = {
+            let cfg = state.config.borrow();
+            GridLayout::new(&cfg, cfg.window_width as u32)
+        };
+        grid_view.set_min_columns(1);
+        grid_view.set_max_columns(grid_layout.columns);
         grid_view.set_single_click_activate(false);
 
         let grid_scroll = gtk4::ScrolledWindow::new();
@@ -352,6 +384,7 @@ impl TabView {
             grid_scroll,
             list_scroll,
             grid_view,
+            grid_layout: Cell::new(grid_layout),
             list_view,
             empty_title,
             empty_sub,
@@ -492,11 +525,23 @@ impl TabView {
         }
     }
 
-    pub fn apply_thumb_size(&self, size: u32) {
-        self.viewport_dirty.set(true);
-        for cell in self.grid_cells.borrow().values() {
-            cell.borrow().apply_thumb_size(size);
+    pub fn apply_grid_zoom(&self) -> bool {
+        let width = self.grid_view.width();
+        if width <= 0 {
+            return false;
         }
+        let layout = GridLayout::new(&self.state.config.borrow(), width as u32);
+        if self.grid_layout.replace(layout) == layout {
+            return false;
+        }
+        self.viewport_dirty.set(true);
+        if self.grid_view.max_columns() != layout.columns {
+            self.grid_view.set_max_columns(layout.columns);
+        }
+        for cell in self.grid_cells.borrow().values() {
+            cell.borrow().apply_grid_layout(layout);
+        }
+        true
     }
 
     pub fn navigate_to(self: &Rc<Self>, target: PathBuf, push_history: bool) {
@@ -1280,13 +1325,10 @@ impl TabView {
                 let Some(tab) = tab_weak.upgrade() else {
                     return glib::Propagation::Proceed;
                 };
-                let cur = tab.state.config.borrow().thumb_size as i32;
-                let delta = if dy < 0.0 { 18 } else { -18 };
-                let next = (cur + delta).clamp(96, 320) as u32;
-                if next != cur as u32 {
-                    tab.state.config.borrow_mut().thumb_size = next;
+                let width = tab.grid_view.width() as u32;
+                if dy != 0. && grid_zoom::step(&mut tab.state.config.borrow_mut(), width, dy < 0.) {
                     tab.state.save_config();
-                    (tab.callbacks.on_thumb_size_changed)(next);
+                    (tab.callbacks.on_thumb_size_changed)();
                 }
                 glib::Propagation::Stop
             });
@@ -1327,15 +1369,12 @@ impl TabView {
 
     fn setup_grid_factory(self: &Rc<Self>, factory: &gtk4::SignalListItemFactory) {
         let cells_setup = Rc::clone(&self.grid_cells);
-        let state_setup = Rc::clone(&self.state);
         let tab_weak_setup = Rc::downgrade(self);
 
         factory.connect_setup(move |_, list_item_obj| {
             let Some(list_item) = list_item_obj.downcast_ref::<gtk4::ListItem>() else {
                 return;
             };
-            let thumb_size = state_setup.config.borrow().thumb_size;
-
             let card = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
             card.add_css_class("file-card");
 
@@ -1411,14 +1450,13 @@ impl TabView {
                 name_label,
                 bound_item: None,
                 thumb_signal: None,
-                thumb_cancel: None,
+                thumb_request: None,
                 hover_cancel: None,
                 hover_timer: None,
                 strip_timer: None,
                 strip_frames: Vec::new(),
                 strip_idx: 0,
             }));
-            cell.borrow().apply_thumb_size(thumb_size);
 
             // Video strips and folder peeks share the same card enter/leave events.
             let motion = gtk4::EventControllerMotion::new();
@@ -1515,7 +1553,7 @@ impl TabView {
             let mut cell = cell_rc.borrow_mut();
             cell.unbind();
             tab.viewport_dirty.set(true);
-            cell.apply_thumb_size(tab.state.config.borrow().thumb_size);
+            cell.apply_grid_layout(tab.grid_layout.get());
 
             cell.name_label.set_label(&item.name());
 
@@ -1637,7 +1675,7 @@ impl TabView {
                 mtime_label,
                 bound_item: None,
                 thumb_signal: None,
-                thumb_cancel: None,
+                thumb_request: None,
             }));
 
             let rclick = gtk4::GestureClick::new();
@@ -1817,12 +1855,17 @@ impl TabView {
     }
 
     fn update_viewport(&self) {
+        if self.grid_view.is_mapped() && self.apply_grid_zoom() {
+            // Resize changes allocations. Wait for the new frame before requesting textures.
+            return;
+        }
         let mut requests = Vec::new();
         let mut check = |label: &gtk4::Label,
                          picture: &gtk4::Picture,
                          scroll: &gtk4::ScrolledWindow,
                          item: &Option<FileItem>,
-                         token: &mut Option<Arc<AtomicBool>>| {
+                         request: &mut Option<ThumbRequest>,
+                         frame: Option<&gtk4::Overlay>| {
             let Some(item) = item.as_ref().filter(|i| i.supports_thumb()) else {
                 return;
             };
@@ -1835,24 +1878,26 @@ impl TabView {
                         r.height() > 0. && r.y() < scroll.height() as f32 && r.y() + r.height() > 0.
                     });
             if !visible {
-                if let Some(c) = token.take() {
-                    c.store(true, Ordering::Relaxed);
+                if request.take().is_some() {
                     picture.set_paintable(gdk::Paintable::NONE);
                 }
-            } else if token.is_none() {
+                return;
+            }
+            let base = crate::thumb::THUMB_MAX_EDGE;
+            let edge = frame.map_or(base, |f| {
+                let pixels = (f.width() * f.scale_factor()).max(1) as u32;
+                pixels.div_ceil(base) * base
+            });
+            if request.as_ref().is_none_or(|r| r.edge != edge) {
+                // Cancel stale sizes, but leave the previous picture in place until the upgrade arrives.
                 let cancel = Arc::new(AtomicBool::new(false));
-                *token = Some(cancel.clone());
-                requests.push((item.clone(), cancel));
+                *request = Some(ThumbRequest {
+                    edge,
+                    cancel: cancel.clone(),
+                });
+                requests.push((item.clone(), cancel, edge));
             }
         };
-        if self.grid_view.is_mapped() {
-            let size = self.state.config.borrow().thumb_size;
-            // Bound overscan without duplicating CSS padding; GTK fits the actual columns.
-            let cols = (self.grid_view.width() as u32 / size).clamp(2, 16);
-            if cols != self.grid_view.max_columns() {
-                self.grid_view.set_max_columns(cols);
-            }
-        }
         for c in self.grid_cells.borrow().values() {
             let cell = &mut *c.borrow_mut();
             check(
@@ -1860,7 +1905,8 @@ impl TabView {
                 &cell.picture,
                 &self.grid_scroll,
                 &cell.bound_item,
-                &mut cell.thumb_cancel,
+                &mut cell.thumb_request,
+                Some(&cell.thumb_frame),
             );
         }
         for c in self.list_cells.borrow().values() {
@@ -1870,12 +1916,13 @@ impl TabView {
                 &cell.picture,
                 &self.list_scroll,
                 &cell.bound_item,
-                &mut cell.thumb_cancel,
+                &mut cell.thumb_request,
+                None,
             );
         }
         // A synchronous memory hit emits thumb-updated, so release all cell borrows first.
-        for (item, cancel) in requests {
-            self.request_thumbnail_for_item(&item, cancel, crate::thumb::THUMB_MAX_EDGE);
+        for (item, cancel, edge) in requests {
+            self.request_thumbnail_for_item(&item, cancel, edge);
         }
     }
 

@@ -49,7 +49,13 @@ impl MemThumbCache {
     }
 
     pub fn insert_thumb(&mut self, key: String, tex: gdk::Texture, duration_ms: u32) {
-        self.thumb_bytes += texture_bytes(&tex);
+        // A full-width 4K texture can exceed the entire LRU. The visible
+        // picture already owns it; don't evict every other entry to insert it.
+        let bytes = texture_bytes(&tex);
+        if bytes > MAX_THUMB_BYTES {
+            return;
+        }
+        self.thumb_bytes += bytes;
         if let Some((previous, _)) = self.thumbs.insert(key.clone(), (tex, duration_ms)) {
             self.thumb_bytes -= texture_bytes(&previous);
             touch(&mut self.thumb_order, &key);
