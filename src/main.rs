@@ -12,15 +12,21 @@ use std::{ffi::OsString, path::PathBuf, sync::OnceLock};
 static ORIGINAL_ENV: OnceLock<Vec<(&'static str, Option<OsString>)>> = OnceLock::new();
 
 fn setup_runtime() {
-    let mut overrides: Vec<(&'static str, OsString)> = vec![
-        (
-            "GST_REGISTRY_1_0",
-            Config::home_dir().join("cache/gstreamer.bin").into(),
-        ),
-        ("MESA_SHADER_CACHE_DISABLE", "true".into()),
-        ("__GL_SHADER_DISK_CACHE", "0".into()),
-        ("CUDA_CACHE_DISABLE", "1".into()),
-    ];
+    let cache = Config::home_dir().join("cache");
+    let mut overrides: Vec<(&'static str, OsString)> =
+        vec![("GST_REGISTRY_1_0", cache.join("gstreamer.bin").into())];
+
+    // Redirect driver caches before GTK initializes. Keep driver defaults if a path is unavailable.
+    for (key, backend) in [
+        ("MESA_SHADER_CACHE_DIR", "mesa"),
+        ("__GL_SHADER_DISK_CACHE_PATH", "nvidia"),
+        ("CUDA_CACHE_PATH", "cuda"),
+    ] {
+        let dir = cache.join("gpu").join(backend);
+        if let Ok(path) = std::fs::create_dir_all(&dir).and_then(|_| std::path::absolute(dir)) {
+            overrides.push((key, path.into()));
+        }
+    }
     // On GTK 4.14/X11, GL had lower grid scroll latency than the default NGL.
     // Don't select a GPU, override an explicit renderer, or change GStreamer ranks.
     if gtk4::minor_version() == 14
