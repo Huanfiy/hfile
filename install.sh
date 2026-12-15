@@ -25,9 +25,12 @@ fi
 cargo build --release --locked
 bin=$HOME/.local/bin/hfile
 desktop=$HOME/.local/share/applications/hfile.desktop
-install -Dm755 target/release/hfile "$bin"
+install -Dm755 "${CARGO_TARGET_DIR:-target}/release/hfile" "$bin"
 mkdir -p -- "${desktop%/*}"
 printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=hfile' \
-    "Exec=\"$bin\" %f" "Icon=$root/assets/hfile.svg" 'Terminal=false' \
-    'Categories=System;FileTools;FileManager;' 'StartupWMClass=hfile' >"$desktop"
+    'Comment=Browse files and preview images and videos' 'Comment[zh_CN]=浏览文件并预览图片和视频' \
+    'SingleMainWindow=false' "Exec=\"$bin\" %f" "Icon=$root/assets/hfile.svg" 'Terminal=false' \
+    'Categories=System;FileTools;FileManager;' 'StartupWMClass=hfile' 'Actions=new-window;' \
+    '' '[Desktop Action new-window]' 'Name=New Window' 'Name[zh_CN]=新建窗口' \
+    "Exec=\"$bin\"" >"$desktop"
 printf 'Installed %s and %s\n' "$bin" "$desktop"
