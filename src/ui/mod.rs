@@ -1,3 +1,4 @@
+mod history_buttons;
 pub mod quicklook;
 pub mod tab;
 pub mod window;

@@ -15,7 +15,7 @@ hfile 是独立的 Rust + GTK4 文件管理器，主要面向 Ubuntu GNOME X11�
 | 入口 | 职责 |
 | --- | --- |
 | [src/main.rs](src/main.rs) · [src/config.rs](src/config.rs) | CLI、GTK 启动、渲染与主题选择、配置持久化及缓存根目录 |
-| [src/ui/window.rs](src/ui/window.rs) | 顶栏标签页、设置菜单、快捷键、Toast、Quick Look 入口 |
+| [src/ui/window.rs](src/ui/window.rs) · [src/ui/history_buttons.rs](src/ui/history_buttons.rs) | 顶栏标签页、设置菜单、快捷键、鼠标侧键（GTK 4.14 X11 事件处理）、Toast、Quick Look 入口 |
 | [src/ui/tab.rs](src/ui/tab.rs) · [src/model.rs](src/model.rs) | 导航、过滤、选择、网格/列表复用、视口调度、悬停和文件项模型 |
 | [src/thumb.rs](src/thumb.rs) | LIFO 工作队列、图片缩放、FFmpeg 抽帧、取消、HTH/HTS 磁盘缓存与裁剪 |
 | [src/ui/mod.rs](src/ui/mod.rs) · [assets/style.css](assets/style.css) | 共享状态、内存 LRU、后台结果回传、动态 CSS 和玻璃样式 |

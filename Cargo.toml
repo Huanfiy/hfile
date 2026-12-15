@@ -14,6 +14,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 fast_image_resize = { version = "5", features = ["image"] }
 qoi = "0.4"
 blake3 = "1"
+x11 = { version = "2.21", features = ["xlib"] }
 
 [profile.release]
 opt-level = 3

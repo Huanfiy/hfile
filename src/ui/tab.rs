@@ -209,12 +209,12 @@ impl TabView {
 
         let back_btn = gtk4::Button::from_icon_name("go-previous-symbolic");
         back_btn.add_css_class("glass-btn");
-        back_btn.set_tooltip_text(Some("后退 (Alt+←)"));
+        back_btn.set_tooltip_text(Some("后退 (Alt+← / 鼠标后退键)"));
         back_btn.set_sensitive(false);
 
         let fwd_btn = gtk4::Button::from_icon_name("go-next-symbolic");
         fwd_btn.add_css_class("glass-btn");
-        fwd_btn.set_tooltip_text(Some("前进 (Alt+→)"));
+        fwd_btn.set_tooltip_text(Some("前进 (Alt+→ / 鼠标前进键)"));
         fwd_btn.set_sensitive(false);
 
         let up_btn = gtk4::Button::from_icon_name("go-up-symbolic");

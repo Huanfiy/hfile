@@ -167,6 +167,25 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
     ));
     window.add_controller(keys);
     browser.open(dir);
+
+    super::history_buttons::connect(
+        &window,
+        glib::clone!(
+            #[weak]
+            browser,
+            move |button| {
+                if browser.preview.get().is_some_and(|ql| ql.is_open()) {
+                    return;
+                }
+                let tab = browser.current();
+                if button == 8 {
+                    tab.go_back();
+                } else {
+                    tab.go_forward();
+                }
+            }
+        ),
+    );
     // The window owns the controller. All callbacks back into it are weak.
     window.connect_close_request(move |win| {
         if !win.is_maximized() && !win.is_fullscreen() {
@@ -562,8 +581,8 @@ impl Browser {
                 self.set_show_hidden(show);
             }
             _ if editing => return false,
-            (false, true, K::Left) => tab.go_back(),
-            (false, true, K::Right) => tab.go_forward(),
+            (false, true, K::Left) | (false, false, K::Back) => tab.go_back(),
+            (false, true, K::Right) | (false, false, K::Forward) => tab.go_forward(),
             (false, true, K::Up) | (false, false, K::BackSpace) => tab.go_up(),
             (true, false, K::a) => tab.select_all(),
             (true, false, K::c) if shift => tab.copy_paths_as_text(),
