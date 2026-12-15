@@ -33,6 +33,8 @@ pub struct Config {
     pub opacity: f64,
     pub view_mode: ViewMode,
     pub thumb_size: u32,
+    pub folder_preview_percent: u32,
+    pub folder_preview_delay_ms: u32,
     pub sort_by: SortBy,
     pub sort_asc: bool,
     pub dirs_first: bool,
@@ -52,6 +54,8 @@ impl Default for Config {
             opacity: 0.86,
             view_mode: ViewMode::Grid,
             thumb_size: 168,
+            folder_preview_percent: 60,
+            folder_preview_delay_ms: 150,
             sort_by: SortBy::Name,
             sort_asc: true,
             dirs_first: true,
@@ -66,6 +70,9 @@ impl Default for Config {
 }
 
 impl Config {
+    pub const MIN_PREVIEW_PERCENT: u32 = 30;
+    pub const MAX_PREVIEW_DELAY_MS: u32 = 1000;
+
     pub fn home_dir() -> PathBuf {
         if let Some(val) = std::env::var_os("HFILE_HOME") {
             if !val.is_empty() {
@@ -116,6 +123,10 @@ impl Config {
     pub fn sanitize(&mut self) {
         self.opacity = self.opacity.clamp(0.55, 1.0);
         self.thumb_size = self.thumb_size.clamp(96, 320);
+        self.folder_preview_percent = self
+            .folder_preview_percent
+            .clamp(Self::MIN_PREVIEW_PERCENT, 100);
+        self.folder_preview_delay_ms = self.folder_preview_delay_ms.min(Self::MAX_PREVIEW_DELAY_MS);
         self.cache_max_mb = self.cache_max_mb.clamp(64, 8192);
         self.window_width = self.window_width.clamp(640, 3840);
         self.window_height = self.window_height.clamp(420, 2160);

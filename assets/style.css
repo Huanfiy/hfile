@@ -313,6 +313,25 @@ listview.hfile-list > row:selected .list-name {
     color: @hf_selected_text;
 }
 
+.folder-peek {
+    background: @hf_popup;
+    border: 1px solid @hf_edge;
+    border-radius: 14px;
+    box-shadow: 0 6px 24px alpha(black, 0.24), 0 1px 4px alpha(black, 0.12);
+    padding: 12px;
+    color: @hf_text;
+}
+
+.folder-peek.full-size {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.folder-peek .card-name {
+    font-size: 12px;
+}
+
 /* Media badges and hover progress */
 .video-badge {
     background: rgba(15, 23, 42, 0.76);

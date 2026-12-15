@@ -43,9 +43,8 @@ pub struct DecodedStrip {
 struct ThumbJob {
     path: PathBuf,
     ext_lower: String,
-    size: u64,
-    mtime_secs: i64,
-    mtime_nanos: u32,
+    cache_key: String,
+    max_edge: u32,
     generation: u64,
     current_gen: Arc<AtomicU64>,
     cancelled: Arc<AtomicBool>,
@@ -186,9 +185,8 @@ impl ThumbEngine {
         &self,
         path: PathBuf,
         ext_lower: String,
-        size: u64,
-        mtime_secs: i64,
-        mtime_nanos: u32,
+        cache_key: String,
+        max_edge: u32,
         current_gen: Arc<AtomicU64>,
         cancelled: Arc<AtomicBool>,
         callback: F,
@@ -207,9 +205,8 @@ impl ThumbEngine {
         q.push(ThumbJob {
             path,
             ext_lower,
-            size,
-            mtime_secs,
-            mtime_nanos,
+            cache_key,
+            max_edge,
             generation: current_gen.load(Ordering::Relaxed),
             current_gen,
             cancelled,
@@ -290,8 +287,7 @@ fn thumb_worker_loop(queue: Arc<(Mutex<Vec<ThumbJob>>, Condvar)>, ffmpeg_sem: Ar
             continue;
         }
 
-        let key = make_cache_key(&job.path, job.size, job.mtime_secs, job.mtime_nanos);
-        let cache_file = Config::thumb_cache_dir().join(format!("{}.hth", key));
+        let cache_file = Config::thumb_cache_dir().join(format!("{}.hth", job.cache_key));
 
         let decoded = read_hth(&cache_file).or_else(|| {
             let (w, h, dur, rgba) = if MediaKind::is_video(&job.ext_lower) {
@@ -299,9 +295,9 @@ fn thumb_worker_loop(queue: Arc<(Mutex<Vec<ThumbJob>>, Condvar)>, ffmpeg_sem: Ar
                 if stale() {
                     return None;
                 }
-                decode_video_thumb(&job.path)?
+                decode_video_thumb(&job.path, job.max_edge)?
             } else {
-                let (w, h, rgba) = decode_image_thumb(&job.path, &mut resizer)?;
+                let (w, h, rgba) = decode_image_thumb(&job.path, job.max_edge, &mut resizer)?;
                 (w, h, 0, rgba)
             };
             if stale() {
@@ -312,7 +308,7 @@ fn thumb_worker_loop(queue: Arc<(Mutex<Vec<ThumbJob>>, Condvar)>, ffmpeg_sem: Ar
         });
         if let Some((width, height, duration_ms, rgba)) = decoded.filter(|_| !stale()) {
             (job.callback)(DecodedThumb {
-                cache_key: key,
+                cache_key: job.cache_key,
                 width,
                 height,
                 duration_ms,
@@ -371,7 +367,11 @@ fn strip_worker_loop(queue: Arc<(Mutex<Vec<StripJob>>, Condvar)>, ffmpeg_sem: Ar
     }
 }
 
-fn decode_image_thumb(path: &Path, resizer: &mut Resizer) -> Option<(u32, u32, Vec<u8>)> {
+fn decode_image_thumb(
+    path: &Path,
+    max_edge: u32,
+    resizer: &mut Resizer,
+) -> Option<(u32, u32, Vec<u8>)> {
     let reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut decoder = reader.into_decoder().ok()?;
     let orientation = decoder
@@ -386,11 +386,11 @@ fn decode_image_thumb(path: &Path, resizer: &mut Resizer) -> Option<(u32, u32, V
     }
 
     let rgba_img = img.into_rgba8();
-    if src_w <= THUMB_MAX_EDGE && src_h <= THUMB_MAX_EDGE {
+    if src_w <= max_edge && src_h <= max_edge {
         return Some((src_w, src_h, rgba_img.into_raw()));
     }
 
-    let scale = (THUMB_MAX_EDGE as f64 / src_w as f64).min(THUMB_MAX_EDGE as f64 / src_h as f64);
+    let scale = max_edge as f64 / src_w.max(src_h) as f64;
     let dst_w = ((src_w as f64 * scale).round() as u32).max(1);
     let dst_h = ((src_h as f64 * scale).round() as u32).max(1);
 
@@ -402,13 +402,13 @@ fn decode_image_thumb(path: &Path, resizer: &mut Resizer) -> Option<(u32, u32, V
     Some((dst_w, dst_h, dst_fir.into_vec()))
 }
 
-fn decode_video_thumb(path: &Path) -> Option<(u32, u32, u32, Vec<u8>)> {
+fn decode_video_thumb(path: &Path, max_edge: u32) -> Option<(u32, u32, u32, Vec<u8>)> {
     // Fast single-process keyframe seek at 1.0s; also parses duration from stderr
-    if let Some((w, h, dur, rgba)) = run_ffmpeg_single_frame(path, 1.0, THUMB_MAX_EDGE, None) {
+    if let Some((w, h, dur, rgba)) = run_ffmpeg_single_frame(path, 1.0, max_edge, None) {
         return Some((w, h, dur, rgba));
     }
     // Fallback for sub-1s clips
-    run_ffmpeg_single_frame(path, 0.0, THUMB_MAX_EDGE, None)
+    run_ffmpeg_single_frame(path, 0.0, max_edge, None)
 }
 
 fn run_ffmpeg_single_frame(

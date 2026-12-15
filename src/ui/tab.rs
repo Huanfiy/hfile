@@ -1,3 +1,5 @@
+mod folder_peek;
+
 use super::{background, worker_reply};
 use crate::config::{shorten_home, user_home, ViewMode};
 use crate::fs_ops::{
@@ -172,6 +174,7 @@ pub struct TabView {
     list_store: gio::ListStore,
     selection: gtk4::MultiSelection,
     content_stack: gtk4::Stack,
+    peek: folder_peek::FolderPeek,
     grid_scroll: gtk4::ScrolledWindow,
     list_scroll: gtk4::ScrolledWindow,
     grid_view: gtk4::GridView,
@@ -200,6 +203,7 @@ impl TabView {
         initial_dir: PathBuf,
         state: Rc<AppState>,
         callbacks: Rc<TabCallbacks>,
+        window_overlay: &gtk4::Overlay,
     ) -> Rc<Self> {
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.set_hexpand(true);
@@ -344,6 +348,7 @@ impl TabView {
             list_store,
             selection,
             content_stack,
+            peek: folder_peek::FolderPeek::new(window_overlay),
             grid_scroll,
             list_scroll,
             grid_view,
@@ -468,6 +473,7 @@ impl TabView {
     }
 
     pub fn apply_view_mode(&self) {
+        self.peek.hide();
         if self.list_store.n_items() == 0 {
             self.content_stack.set_visible_child_name("empty");
             return;
@@ -587,6 +593,7 @@ impl TabView {
     }
 
     pub fn reload(self: &Rc<Self>) {
+        self.peek.hide();
         let dir = self.current_dir.borrow().clone();
         let gen = self.scan_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let tab_weak = Rc::downgrade(self);
@@ -679,9 +686,10 @@ impl TabView {
     }
 
     pub fn trigger_quicklook(&self) {
+        self.peek.hide();
         let target = self.selected_items().into_iter().next();
         if target.as_ref().is_some_and(FileItem::is_dir) {
-            (self.callbacks.on_toast)("目录可直接回车进入，预览仅针对文件".to_string());
+            (self.callbacks.on_toast)("悬停可预览文件夹，回车进入".to_string());
             return;
         }
         let mut files = Vec::new();
@@ -1141,6 +1149,15 @@ impl TabView {
             });
         }
         let tab = self;
+        let pressed = gtk4::GestureClick::new();
+        pressed.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        pressed.set_button(0);
+        pressed.connect_pressed(glib::clone!(
+            #[weak]
+            tab,
+            move |_, _, _, _| tab.peek.hide()
+        ));
+        self.content_stack.add_controller(pressed);
         self.star.connect_clicked(glib::clone!(
             #[weak]
             tab,
@@ -1403,8 +1420,11 @@ impl TabView {
             }));
             cell.borrow().apply_thumb_size(thumb_size);
 
-            // Hover dynamic preview for videos
+            // Video strips and folder peeks share the same card enter/leave events.
             let motion = gtk4::EventControllerMotion::new();
+            if let Some(tab) = tab_weak_setup.upgrade() {
+                tab.watch_folder(&motion, list_item);
+            }
             {
                 let cell_enter = Rc::downgrade(&cell);
                 let tab_weak = tab_weak_setup.clone();
@@ -1642,6 +1662,11 @@ impl TabView {
                 });
             }
             row.add_controller(rclick);
+            let motion = gtk4::EventControllerMotion::new();
+            if let Some(tab) = tab_weak_setup.upgrade() {
+                tab.watch_folder(&motion, list_item);
+            }
+            row.add_controller(motion);
             let mid = gtk4::GestureClick::new();
             mid.set_button(2);
             let li = list_item.downgrade();
@@ -1748,7 +1773,13 @@ impl TabView {
                 let dirty = self.viewport_dirty.clone();
                 adjustment.connect_changed(move |_| dirty.set(true));
                 let dirty = self.viewport_dirty.clone();
-                adjustment.connect_value_changed(move |_| dirty.set(true));
+                let tab = Rc::downgrade(self);
+                adjustment.connect_value_changed(move |_| {
+                    dirty.set(true);
+                    if let Some(tab) = tab.upgrade() {
+                        tab.peek.hide();
+                    }
+                });
             }
         }
         let handler = Rc::new(RefCell::new(None));
@@ -1761,10 +1792,11 @@ impl TabView {
             let dirty = dirty.clone();
             dirty.set(true);
             let id = clock.connect_after_paint(move |_| {
-                if dirty.replace(false) {
-                    if let Some(tab) = weak.upgrade() {
+                if let Some(tab) = weak.upgrade() {
+                    if dirty.replace(false) {
                         tab.update_viewport();
                     }
+                    tab.update_peek_viewport();
                 }
             });
             on_map.replace(Some((clock, id)));
@@ -1775,6 +1807,7 @@ impl TabView {
                 clock.disconnect(id);
             }
             if let Some(tab) = tab.upgrade() {
+                tab.peek.hide();
                 for cell in tab.grid_cells.borrow().values() {
                     cell.borrow_mut().stop_hover();
                 }
@@ -1842,12 +1875,20 @@ impl TabView {
         }
         // A synchronous memory hit emits thumb-updated, so release all cell borrows first.
         for (item, cancel) in requests {
-            self.request_thumbnail_for_item(&item, cancel);
+            self.request_thumbnail_for_item(&item, cancel, crate::thumb::THUMB_MAX_EDGE);
         }
     }
 
-    fn request_thumbnail_for_item(&self, item: &FileItem, cancelled: Arc<AtomicBool>) {
-        let key = item.cache_key();
+    fn request_thumbnail_for_item(
+        &self,
+        item: &FileItem,
+        cancelled: Arc<AtomicBool>,
+        max_edge: u32,
+    ) {
+        let mut key = item.cache_key();
+        if max_edge > crate::thumb::THUMB_MAX_EDGE {
+            key = format!("{key}-{max_edge}");
+        }
         if let Some((tex, dur)) = self.state.mem_cache.borrow_mut().get_thumb(&key) {
             item.set_thumb(tex, dur);
             return;
@@ -1874,9 +1915,8 @@ impl TabView {
         self.state.thumb_engine.submit_thumb(
             item.path(),
             item.ext_lower(),
-            item.size(),
-            item.mtime_secs(),
-            item.mtime_nanos(),
+            key,
+            max_edge,
             self.scan_gen.clone(),
             Arc::clone(&cancelled),
             worker_reply(move |decoded: crate::thumb::DecodedThumb| {

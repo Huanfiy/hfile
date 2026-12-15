@@ -103,7 +103,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
     view.set_tooltip_text(Some("切换网格 / 列表"));
     let settings = gtk::MenuButton::builder()
         .icon_name("open-menu-symbolic")
-        .tooltip_text("显示、主题与排序")
+        .tooltip_text("显示、主题、预览与排序")
         .build();
     header.pack_end(&settings);
     header.pack_end(&view);
@@ -234,6 +234,11 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
                 return;
             }
             let latest = Config::load();
+            {
+                let mut cfg = browser.state.config.borrow_mut();
+                cfg.folder_preview_percent = latest.folder_preview_percent;
+                cfg.folder_preview_delay_ms = latest.folder_preview_delay_ms;
+            }
             let pins = latest.pinned_paths;
             if pins != browser.state.config.borrow().pinned_paths {
                 browser.state.config.borrow_mut().pinned_paths = pins;
@@ -503,7 +508,13 @@ impl Browser {
                 }
             )),
         };
-        let tab = TabView::new(id, dir, self.state.clone(), Rc::new(callbacks));
+        let tab = TabView::new(
+            id,
+            dir,
+            self.state.clone(),
+            Rc::new(callbacks),
+            &self.overlay,
+        );
         self.stack.add_child(&tab.root);
         tab
     }
@@ -741,6 +752,57 @@ impl Browser {
         ));
         panel.append(&glass);
         panel.append(&opacity);
+        panel.append(&gtk::Separator::new(Horizontal));
+        let label = gtk::Label::new(Some("文件夹悬停预览"));
+        label.set_xalign(0.0);
+        label.add_css_class("list-name");
+        panel.append(&label);
+        let size = gtk::Scale::with_range(Horizontal, Config::MIN_PREVIEW_PERCENT as f64, 100., 1.);
+        size.add_css_class("glass-scale");
+        size.set_draw_value(true);
+        size.set_value_pos(gtk::PositionType::Right);
+        size.set_format_value_func(|_, v| format!("{v:.0}%"));
+        size.set_value(cfg.folder_preview_percent as f64);
+        size.set_tooltip_text(Some("按窗口宽高缩放，100% 铺满窗口内容区"));
+        size.connect_value_changed(glib::clone!(
+            #[weak]
+            browser,
+            move |s| {
+                browser.state.config.borrow_mut().folder_preview_percent = s.value().round() as u32;
+            }
+        ));
+        let size_row = gtk::Box::new(Horizontal, 6);
+        size_row.append(&gtk::Label::new(Some("大小")));
+        size.set_hexpand(true);
+        size_row.append(&size);
+        panel.append(&size_row);
+        let delay_row = gtk::Box::new(Horizontal, 6);
+        delay_row.append(&gtk::Label::new(Some("延迟")));
+        let delay =
+            gtk::Scale::with_range(Horizontal, 0., Config::MAX_PREVIEW_DELAY_MS as f64, 10.);
+        delay.add_css_class("glass-scale");
+        delay.set_hexpand(true);
+        delay.set_draw_value(true);
+        delay.set_value_pos(gtk::PositionType::Right);
+        delay.set_format_value_func(|_, v| {
+            if v < 0.5 {
+                "立即".into()
+            } else {
+                format!("{v:.0} ms")
+            }
+        });
+        delay.set_value(cfg.folder_preview_delay_ms as f64);
+        delay.set_tooltip_text(Some("移到最左端立即预览，无需等待"));
+        delay.connect_value_changed(glib::clone!(
+            #[weak]
+            browser,
+            move |s| {
+                browser.state.config.borrow_mut().folder_preview_delay_ms =
+                    s.value().round() as u32;
+            }
+        ));
+        delay_row.append(&delay);
+        panel.append(&delay_row);
         let clear = gtk::Button::with_label("清理预览缓存");
         clear.add_css_class("glass-btn");
         clear.connect_clicked(glib::clone!(
@@ -799,6 +861,7 @@ impl Browser {
         let tab = self.current();
         let editing = focus.is_some_and(|w| w.is::<gtk::Editable>());
         match (ctrl, alt, key) {
+            (false, false, K::Escape) if tab.dismiss_peek() => (),
             (true, false, K::t) => self.duplicate(),
             (true, false, K::w) => self.close(tab.id),
             (true, false, K::Tab | K::ISO_Left_Tab) => self.cycle(shift),
