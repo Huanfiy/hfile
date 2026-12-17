@@ -16,13 +16,14 @@ hfile 是独立的 Rust + GTK4 文件管理器，主要面向 Ubuntu GNOME X11�
 | --- | --- |
 | [src/main.rs](src/main.rs) · [src/config.rs](src/config.rs) | CLI、GTK 启动、渲染与主题选择、配置持久化及缓存根目录 |
 | [src/ui/window.rs](src/ui/window.rs) · [src/ui/history_buttons.rs](src/ui/history_buttons.rs) | 居中标签栏、按需恢复收藏标签（`pinned_paths`）、设置菜单、快捷键、鼠标侧键（GTK 4.14 X11 事件处理）、Toast、Quick Look 入口 |
-| [src/ui/tab.rs](src/ui/tab.rs) · [src/model.rs](src/model.rs) | 导航、过滤、选择、网格/列表复用、视口调度、悬停和文件项模型 |
+| [src/ui/tab.rs](src/ui/tab.rs) · [src/model.rs](src/model.rs) | 导航、过滤、选择、右键菜单、网格/列表复用、视口调度、悬停和文件项模型 |
+| [src/ui/tab/dialogs.rs](src/ui/tab/dialogs.rs) | 新建文档、永久删除确认、解压缩/密码输入、压缩、移动/复制到、打开方式与文件属性对话框 |
 | [src/ui/tab/grid_zoom.rs](src/ui/tab/grid_zoom.rs) | 网格缩放：普通尺寸按像素步进，大图按列数缩放到单列；按卡片实际宽度请求清晰度 |
 | [src/ui/tab/folder_peek.rs](src/ui/tab/folder_peek.rs) | 网格与列表共用的文件夹悬停浮层、可调延迟、独立滚动视口、移出取消及缩略图复用 |
 | [src/thumb.rs](src/thumb.rs) | LIFO 工作队列、图片缩放、FFmpeg 抽帧、取消、HTH/HTS 磁盘缓存与裁剪 |
 | [src/ui/mod.rs](src/ui/mod.rs) · [assets/style.css](assets/style.css) | 共享状态、内存 LRU、后台结果回传、动态透明度与共用样式；配色见 [light.css](assets/light.css) / [dark.css](assets/dark.css) |
 | [src/ui/quicklook.rs](src/ui/quicklook.rs) | 窗口内浮层、原图解码与缩放、GTK/GStreamer 视频播放、文本预览 |
-| [src/fs_ops.rs](src/fs_ops.rs) | 目录扫描、自然排序、文件操作、剪贴板格式、默认应用与终端启动 |
+| [src/fs_ops.rs](src/fs_ops.rs) · [src/archive.rs](src/archive.rs) | 目录扫描、自然排序、文件与权限操作、应用关联、目录统计、压缩/智能解压、剪贴板格式与终端启动 |
 | [Cargo.toml](Cargo.toml) · [install.sh](install.sh) | 依赖、Release 配置、Ubuntu 运行库探测、用户级安装及 Dock 新建窗口动作 |
 
 ## 开发与验证

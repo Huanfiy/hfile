@@ -644,6 +644,9 @@ impl TabView {
         }
     }
 
+    pub fn go_home(self: &Rc<Self>) {
+        self.navigate_to(user_home(), true);
+    }
 
     pub fn reload(self: &Rc<Self>) {
         self.peek.hide();

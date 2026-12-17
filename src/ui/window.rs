@@ -248,6 +248,9 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
     ));
     // The window owns the controller. All callbacks back into it are weak.
     window.connect_close_request(move |win| {
+        if let Some(ql) = browser.preview.get() {
+            ql.close();
+        }
         if !win.is_maximized() && !win.is_fullscreen() {
             let mut cfg = browser.state.config.borrow_mut();
             (cfg.window_width, cfg.window_height) = win.default_size();
@@ -584,32 +587,49 @@ impl Browser {
         });
     }
 
+    fn close_window(&self) {
+        if let Some(ql) = self.preview.get() {
+            ql.close();
+        }
+        if let Some(win) = self.window.upgrade() {
+            win.close();
+        }
+    }
+
     fn close(self: &Rc<Self>, id: u64) {
         let mut pages = self.pages.borrow_mut();
-        let Some(index) = pages.iter().position(|p| p.id == id) else {
-            return;
-        };
-        if pages.len() == 1 {
-            drop(pages);
-            if let Some(win) = self.window.upgrade() {
-                win.close();
+        let snapshot: Vec<(u64, bool, bool)> = pages
+            .iter()
+            .map(|p| (p.id, p.tab.is_some(), p.pin.is_some()))
+            .collect();
+        match plan_close(&snapshot, id) {
+            CloseAction::Ignore => return,
+            CloseAction::CloseWindow => {
+                drop(pages);
+                self.close_window();
+                return;
             }
-            return;
-        }
-        let (tab, next) = if pages[index].pin.is_some() {
-            // Closing releases the live view, not the bookmark.
-            (pages[index].tab.take(), pages[(index + 1) % pages.len()].id)
-        } else {
-            let page = pages.remove(index);
-            self.strip.remove(&page.pill);
-            (page.tab, pages[index.min(pages.len() - 1)].id)
-        };
-        drop(pages);
-        if self.active.get() == id {
-            self.activate(next);
-        }
-        if let Some(tab) = tab {
-            self.stack.remove(&tab.root);
+            CloseAction::CloseTab {
+                next_live,
+                remove_pill,
+            } => {
+                let index = pages.iter().position(|p| p.id == id).unwrap();
+                let tab = if remove_pill {
+                    let page = pages.remove(index);
+                    self.strip.remove(&page.pill);
+                    page.tab
+                } else {
+                    // Closing releases the live view, not the bookmark.
+                    pages[index].tab.take()
+                };
+                drop(pages);
+                if self.active.get() == id {
+                    self.activate(next_live);
+                }
+                if let Some(tab) = tab {
+                    self.stack.remove(&tab.root);
+                }
+            }
         }
     }
 
@@ -844,9 +864,13 @@ impl Browser {
         if let Some(ql) = self.preview.get().filter(|q| q.is_open()) {
             match key {
                 K::Escape | K::space => ql.close(),
+                K::w if ctrl && shift => self.close_window(),
                 K::w if ctrl => self.close(self.active.get()),
+                K::q if ctrl => self.close_window(),
                 K::t if ctrl => self.duplicate(),
                 K::Tab | K::ISO_Left_Tab if ctrl => self.cycle(shift),
+                K::Page_Up if ctrl => self.cycle(true),
+                K::Page_Down if ctrl => self.cycle(false),
                 K::Left => ql.step(-1),
                 K::Right => ql.step(1),
                 K::plus | K::equal => ql.zoom_in(),
@@ -863,8 +887,12 @@ impl Browser {
         match (ctrl, alt, key) {
             (false, false, K::Escape) if tab.dismiss_peek() => (),
             (true, false, K::t) => self.duplicate(),
+            (true, false, K::w) if shift => self.close_window(),
             (true, false, K::w) => self.close(tab.id),
+            (true, false, K::q) => self.close_window(),
             (true, false, K::Tab | K::ISO_Left_Tab) => self.cycle(shift),
+            (true, false, K::Page_Up) => self.cycle(true),
+            (true, false, K::Page_Down) => self.cycle(false),
             (true, false, K::l) => tab.focus_path_entry(),
             (true, false, K::f) => tab.focus_search(),
             (true, false, K::h) => {
@@ -875,6 +903,8 @@ impl Browser {
             (false, true, K::Left) | (false, false, K::Back) => tab.go_back(),
             (false, true, K::Right) | (false, false, K::Forward) => tab.go_forward(),
             (false, true, K::Up) | (false, false, K::BackSpace) => tab.go_up(),
+            (false, true, K::Home) => tab.go_home(),
+            (false, true, K::Return | K::KP_Enter) => tab.show_properties(Some(win.upcast_ref())),
             (true, false, K::d) => tab.toggle_pin(),
             (true, false, K::a) => tab.select_all(),
             (true, false, K::c) if shift => tab.copy_paths_as_text(),
@@ -882,13 +912,112 @@ impl Browser {
             (true, false, K::x) => tab.copy_or_cut(true),
             (true, false, K::v) => tab.paste(),
             (true, false, K::n) if shift => tab.prompt_new_folder(Some(win.upcast_ref())),
+            (true, false, K::n) => {
+                if let Err(e) = crate::fs_ops::open_new_window(&tab.current_dir()) {
+                    self.notify(&e);
+                }
+            }
             (false, false, K::F2) => tab.prompt_rename(Some(win.upcast_ref())),
             (false, false, K::F4) => tab.open_terminal_here(),
             (false, false, K::F5) | (true, false, K::r) => tab.reload(),
-            (false, false, K::Delete) => tab.trash_selected(),
+            (false, false, K::Delete | K::KP_Delete) if shift => {
+                tab.prompt_delete_permanently(Some(win.upcast_ref()));
+            }
+            (false, false, K::Delete | K::KP_Delete) => tab.trash_selected(),
             (false, false, K::space) => tab.trigger_quicklook(),
             _ => return false,
         }
         true
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CloseAction {
+    Ignore,
+    CloseWindow,
+    CloseTab { next_live: u64, remove_pill: bool },
+}
+
+/// Decide what closing `id` should do based on `(id, is_live, is_pinned)` entries.
+/// Unloaded bookmarks never keep the window open or get activated by closing a tab.
+fn plan_close(pages: &[(u64, bool, bool)], id: u64) -> CloseAction {
+    let Some(index) = pages.iter().position(|(pid, _, _)| *pid == id) else {
+        return CloseAction::Ignore;
+    };
+    let (_, is_live, is_pinned) = pages[index];
+    if !is_live {
+        return CloseAction::Ignore;
+    }
+    let live_count = pages.iter().filter(|(_, live, _)| *live).count();
+    if live_count <= 1 {
+        return CloseAction::CloseWindow;
+    }
+    let next_live = pages[index + 1..]
+        .iter()
+        .find(|(_, live, _)| *live)
+        .or_else(|| pages[..index].iter().rev().find(|(_, live, _)| *live))
+        .map(|(pid, _, _)| *pid)
+        .expect("at least one other live tab exists");
+    CloseAction::CloseTab {
+        next_live,
+        remove_pill: !is_pinned,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_last_live_tab_closes_window_even_with_pinned_bookmarks() {
+        // 4 unloaded bookmarks + 1 active normal tab
+        let pages = [
+            (1, false, true),
+            (2, false, true),
+            (3, false, true),
+            (4, false, true),
+            (5, true, false),
+        ];
+        assert_eq!(plan_close(&pages, 5), CloseAction::CloseWindow);
+
+        // 1 active pinned tab + 3 unloaded bookmarks
+        let pages = [
+            (1, true, true),
+            (2, false, true),
+            (3, false, true),
+            (4, false, true),
+        ];
+        assert_eq!(plan_close(&pages, 1), CloseAction::CloseWindow);
+    }
+
+    #[test]
+    fn closing_unloaded_bookmark_is_ignored() {
+        let pages = [(1, false, true), (2, true, false)];
+        assert_eq!(plan_close(&pages, 1), CloseAction::Ignore);
+    }
+
+    #[test]
+    fn closing_tab_switches_only_to_another_live_tab() {
+        // Pin 1 is live, Pin 2 & 3 are unloaded, normal tab 4 is live
+        let pages = [
+            (1, true, true),
+            (2, false, true),
+            (3, false, true),
+            (4, true, false),
+        ];
+        assert_eq!(
+            plan_close(&pages, 4),
+            CloseAction::CloseTab {
+                next_live: 1,
+                remove_pill: true,
+            }
+        );
+        assert_eq!(
+            plan_close(&pages, 1),
+            CloseAction::CloseTab {
+                next_live: 4,
+                remove_pill: false,
+            }
+        );
     }
 }
