@@ -1,3 +1,4 @@
+mod archive;
 mod config;
 mod fs_ops;
 mod model;

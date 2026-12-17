@@ -217,7 +217,8 @@ headerbar.hfile-header menubutton > button:checked {
 }
 
 entry.glass-entry,
-searchentry.glass-entry {
+searchentry.glass-entry,
+passwordentry.glass-entry {
     background: alpha(@hf_inset, 0.80);
     border: 1px solid @hf_line;
     border-radius: 7px;
@@ -232,7 +233,8 @@ searchentry.glass-entry {
 }
 
 entry.glass-entry:focus-within,
-searchentry.glass-entry:focus-within {
+searchentry.glass-entry:focus-within,
+passwordentry.glass-entry:focus-within {
     background: @hf_surface;
     border-color: @hf_accent;
     box-shadow: 0 0 0 1px alpha(@hf_accent, 0.16);
@@ -449,25 +451,113 @@ popover.glass-popover > contents {
 }
 
 popover.glass-popover checkbutton,
-popover.glass-popover scale value {
+popover.glass-popover scale value,
+window.hfile-window checkbutton {
     color: @hf_text;
 }
 
-popover.glass-popover checkbutton check:checked {
+popover.glass-popover checkbutton check:checked,
+window.hfile-window checkbutton check:checked {
     background: @hf_accent;
     border-color: @hf_accent;
     color: @hf_surface;
 }
 
-popover.glass-popover dropdown > button {
+popover.glass-popover dropdown > button,
+window.hfile-window dropdown > button {
     background: @hf_inset;
     border: 1px solid @hf_line;
     color: @hf_text;
     box-shadow: none;
 }
 
-popover.glass-popover dropdown > button:hover {
+popover.glass-popover dropdown > button:hover,
+window.hfile-window dropdown > button:hover {
     background: @hf_hover;
+}
+
+popover.context-menu > contents {
+    padding: 4px;
+    border-radius: 9px;
+}
+
+popover.context-menu > contents separator.menu-sep {
+    margin: 3px 6px;
+    min-height: 1px;
+    background: @hf_line;
+}
+
+popover.context-menu button.menu-item {
+    min-height: 0;
+    margin: 0;
+    padding: 2px 9px;
+    border-radius: 5px;
+}
+
+popover.context-menu button.menu-item:hover {
+    background: @hf_menu_hover;
+    color: @hf_text;
+}
+
+.menu-shortcut {
+    font-size: 11px;
+    color: @hf_muted;
+    font-family: monospace;
+}
+
+popover.context-menu button.danger-item {
+    color: @hf_danger;
+}
+
+popover.context-menu button.danger-item:hover {
+    background: @hf_danger_bg;
+    color: @hf_danger;
+}
+
+.danger-btn {
+    color: @hf_danger;
+    border-color: alpha(@hf_danger, 0.45);
+}
+
+.danger-btn:hover {
+    background: @hf_danger;
+    border-color: @hf_danger;
+    color: white;
+}
+
+.prop-key {
+    font-size: 12.5px;
+    color: @hf_secondary;
+    font-weight: 500;
+}
+
+.prop-val {
+    font-size: 12.5px;
+    color: @hf_text;
+}
+
+listbox.open-with-list {
+    background: alpha(@hf_inset, 0.72);
+    border: 1px solid @hf_line;
+    border-radius: 10px;
+    padding: 4px;
+}
+
+listbox.open-with-list > row {
+    border-radius: 8px;
+    margin: 1px 0;
+}
+
+listbox.open-with-list > row:hover {
+    background: @hf_hover;
+}
+
+listbox.open-with-list > row:selected {
+    background: @hf_selection;
+}
+
+listbox.open-with-list > row:selected .list-name {
+    color: @hf_selected_text;
 }
 
 /* Quick Look */

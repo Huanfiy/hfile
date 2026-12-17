@@ -4,8 +4,10 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use std::cmp::Ordering;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::UNIX_EPOCH;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -30,9 +32,8 @@ impl MediaKind {
             "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "wma" => Self::Audio,
             "pdf" | "md" | "txt" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt"
             | "epub" | "csv" => Self::Document,
-            "zip" | "tar" | "gz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "deb" | "rpm" | "iso" => {
-                Self::Archive
-            }
+            "zip" | "tar" | "gz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "deb" | "rpm" | "iso"
+            | "tgz" | "tbz2" | "tbz" | "txz" | "tzst" | "cbz" | "cbr" | "cb7" => Self::Archive,
             "rs" | "c" | "h" | "cpp" | "hpp" | "cc" | "py" | "js" | "tsx" | "jsx" | "go"
             | "java" | "kt" | "sh" | "zsh" | "bash" | "toml" | "yaml" | "yml" | "json" | "xml"
             | "html" | "css" | "sql" | "lua" | "cmake" => Self::Code,
@@ -308,8 +309,7 @@ pub fn format_mtime(mtime_secs: i64) -> String {
     String::from("-")
 }
 
-pub fn open_with_default_app(path: &Path) -> Result<(), String> {
-    let uri = gio::File::for_path(path).uri();
+fn launch_context_with_original_env() -> gio::AppLaunchContext {
     let context = gio::AppLaunchContext::new();
     for (key, value) in crate::ORIGINAL_ENV.get().into_iter().flatten() {
         match value {
@@ -317,11 +317,67 @@ pub fn open_with_default_app(path: &Path) -> Result<(), String> {
             None => context.unsetenv(key),
         }
     }
+    context
+}
+
+pub fn open_with_default_app(path: &Path) -> Result<(), String> {
+    let uri = gio::File::for_path(path).uri();
+    let context = launch_context_with_original_env();
     gio::AppInfo::launch_default_for_uri(&uri, Some(&context))
         .map_err(|e| format!("无法打开 {}: {}", path.display(), e))
 }
 
-fn terminal_command(bin: &str) -> Command {
+pub fn open_with_app(path: &Path, app: &gio::AppInfo) -> Result<(), String> {
+    let file = gio::File::for_path(path);
+    let context = launch_context_with_original_env();
+    app.launch(&[file], Some(&context))
+        .map_err(|e| format!("无法使用 {} 打开：{}", app.display_name(), e))
+}
+
+fn guess_content_type(path: &Path) -> glib::GString {
+    let mut head = Vec::new();
+    if let Ok(mut f) = fs::File::open(path) {
+        let mut buf = [0u8; 4096];
+        if let Ok(n) = f.read(&mut buf) {
+            head.extend_from_slice(&buf[..n]);
+        }
+    }
+    gio::content_type_guess(Some(path), &head).0
+}
+
+pub fn apps_for_file(path: &Path) -> (String, Vec<gio::AppInfo>) {
+    let content_type = guess_content_type(path);
+    let desc = gio::content_type_get_description(&content_type).to_string();
+    let default_id = gio::AppInfo::default_for_type(&content_type, false)
+        .and_then(|a| a.id().map(|s| s.to_string()));
+    let mut apps = gio::AppInfo::all_for_type(&content_type);
+    apps.retain(|a| a.should_show());
+    if let Some(def) = default_id {
+        if let Some(pos) = apps
+            .iter()
+            .position(|a| a.id().as_deref() == Some(def.as_str()))
+        {
+            let first = apps.remove(pos);
+            apps.insert(0, first);
+        }
+    }
+    (desc, apps)
+}
+
+pub fn content_type_description(path: &Path, is_dir: bool) -> String {
+    if is_dir {
+        return "文件夹".to_string();
+    }
+    let content_type = guess_content_type(path);
+    let desc = gio::content_type_get_description(&content_type).to_string();
+    if desc.is_empty() {
+        content_type.to_string()
+    } else {
+        desc
+    }
+}
+
+pub(crate) fn command_with_original_env(bin: &str) -> Command {
     let mut cmd = Command::new(bin);
     for (key, value) in crate::ORIGINAL_ENV.get().into_iter().flatten() {
         match value {
@@ -332,11 +388,26 @@ fn terminal_command(bin: &str) -> Command {
     cmd
 }
 
+pub fn open_new_window(dir: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("无法定位当前程序：{e}"))?;
+    let mut cmd = Command::new(exe);
+    for (key, value) in crate::ORIGINAL_ENV.get().into_iter().flatten() {
+        match value {
+            Some(v) => cmd.env(key, v),
+            None => cmd.env_remove(key),
+        };
+    }
+    cmd.arg(dir)
+        .spawn()
+        .map_err(|e| format!("无法打开新窗口：{e}"))?;
+    Ok(())
+}
+
 pub fn open_in_terminal(dir: &Path, custom_cmd: &str) -> Result<(), String> {
     if !custom_cmd.trim().is_empty() {
         let mut parts = custom_cmd.split_whitespace();
         if let Some(bin) = parts.next() {
-            let mut cmd = terminal_command(bin);
+            let mut cmd = command_with_original_env(bin);
             for arg in parts {
                 cmd.arg(arg);
             }
@@ -354,7 +425,7 @@ pub fn open_in_terminal(dir: &Path, custom_cmd: &str) -> Result<(), String> {
     ];
 
     for (bin, flag) in candidates {
-        let mut cmd = terminal_command(bin);
+        let mut cmd = command_with_original_env(bin);
         if !flag.is_empty() {
             if *bin == "gnome-terminal" {
                 cmd.arg(format!("{}={}", flag[0], dir.display()));
@@ -389,6 +460,35 @@ pub fn trash_paths(paths: &[PathBuf]) -> Result<usize, String> {
     }
 }
 
+pub fn delete_permanently(paths: &[PathBuf]) -> Result<usize, String> {
+    let mut count = 0usize;
+    let mut errors = Vec::new();
+    for p in paths {
+        let meta = match fs::symlink_metadata(p) {
+            Ok(m) => m,
+            Err(e) => {
+                errors.push(format!("{}: {}", p.display(), e));
+                continue;
+            }
+        };
+        // Never follow symlinks when deleting: remove the link itself, not its target directory.
+        let res = if meta.file_type().is_symlink() || !meta.is_dir() {
+            fs::remove_file(p)
+        } else {
+            fs::remove_dir_all(p)
+        };
+        match res {
+            Ok(()) => count += 1,
+            Err(e) => errors.push(format!("{}: {}", p.display(), e)),
+        }
+    }
+    if errors.is_empty() {
+        Ok(count)
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
 pub fn rename_path(src: &Path, new_name: &str) -> Result<PathBuf, String> {
     let trimmed = new_name.trim();
     if trimmed.is_empty() || trimmed.contains('/') || trimmed == "." || trimmed == ".." {
@@ -412,17 +512,39 @@ pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, String> {
         return Err("文件夹名无效".to_string());
     }
     let dst = parent.join(trimmed);
-    if dst.exists() {
+    if dst.symlink_metadata().is_ok() {
         return Err(format!("已存在：{}", trimmed));
     }
     fs::create_dir(&dst).map_err(|e| format!("创建文件夹失败：{}", e))?;
     Ok(dst)
 }
 
-fn unique_dest_path(dest_dir: &Path, file_name: &str) -> PathBuf {
+pub fn create_file(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed == "." || trimmed == ".." {
+        return Err("文件名无效".to_string());
+    }
+    let dst = parent.join(trimmed);
+    if dst.symlink_metadata().is_ok() {
+        return Err(format!("已存在：{}", trimmed));
+    }
+    fs::File::create_new(&dst).map_err(|e| format!("创建文件失败：{}", e))?;
+    Ok(dst)
+}
+
+pub(crate) fn unique_dest_path(dest_dir: &Path, file_name: &str, is_dir: bool) -> PathBuf {
     let initial = dest_dir.join(file_name);
     if initial.symlink_metadata().is_err() {
         return initial;
+    }
+    if is_dir {
+        for i in 1u64.. {
+            let candidate = dest_dir.join(format!("{} ({})", file_name, i));
+            if candidate.symlink_metadata().is_err() {
+                return candidate;
+            }
+        }
+        unreachable!()
     }
     let p = Path::new(file_name);
     let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(file_name);
@@ -490,7 +612,7 @@ pub fn paste_paths(sources: &[PathBuf], dest_dir: &Path, is_cut: bool) -> Result
         if is_cut && src.parent() == Some(dest_dir) {
             continue;
         }
-        let dst = unique_dest_path(dest_dir, fname);
+        let dst = unique_dest_path(dest_dir, fname, src.is_dir() && !src.is_symlink());
         let res = if is_cut {
             match fs::rename(src, &dst) {
                 Ok(()) => Ok(()),
@@ -563,4 +685,198 @@ pub fn parse_uri_list(data: &str) -> Vec<PathBuf> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .filter_map(|uri| gio::File::for_uri(uri).path())
         .collect()
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DirStats {
+    pub files: u64,
+    pub dirs: u64,
+    pub bytes: u64,
+}
+
+pub fn compute_paths_stats(paths: &[PathBuf], cancel: &AtomicBool) -> DirStats {
+    let mut stats = DirStats::default();
+    let mut stack = Vec::new();
+    for path in paths {
+        if cancel.load(AtomicOrdering::Relaxed) {
+            return stats;
+        }
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            stats.files += 1;
+            stats.bytes += meta.len();
+        } else if meta.is_dir() {
+            stack.push(path.clone());
+        } else {
+            stats.files += 1;
+            stats.bytes += meta.len();
+        }
+    }
+    while let Some(dir) = stack.pop() {
+        if cancel.load(AtomicOrdering::Relaxed) {
+            return stats;
+        }
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            if cancel.load(AtomicOrdering::Relaxed) {
+                return stats;
+            }
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                stats.files += 1;
+                stats.bytes += meta.len();
+            } else if meta.is_dir() {
+                stats.dirs += 1;
+                stack.push(entry.path());
+            } else {
+                stats.files += 1;
+                stats.bytes += meta.len();
+            }
+        }
+    }
+    stats
+}
+
+#[cfg(unix)]
+pub fn format_unix_mode(mode: u32) -> String {
+    let bits = mode & 0o777;
+    let mut s = String::with_capacity(9);
+    for shift in [6, 3, 0] {
+        let triad = (bits >> shift) & 0o7;
+        s.push(if triad & 4 != 0 { 'r' } else { '-' });
+        s.push(if triad & 2 != 0 { 'w' } else { '-' });
+        s.push(if triad & 1 != 0 { 'x' } else { '-' });
+    }
+    format!("{s} ({bits:04o})")
+}
+
+#[cfg(unix)]
+pub fn set_executable(path: &Path, executable: bool) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = fs::metadata(path).map_err(|e| format!("无法读取权限：{e}"))?;
+    let mut mode = meta.permissions().mode();
+    if executable {
+        if mode & 0o400 != 0 {
+            mode |= 0o100;
+        }
+        if mode & 0o040 != 0 {
+            mode |= 0o010;
+        }
+        if mode & 0o004 != 0 {
+            mode |= 0o001;
+        }
+        if mode & 0o111 == 0 {
+            mode |= 0o100;
+        }
+    } else {
+        mode &= !0o111;
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("修改执行权限失败：{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let seq = SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "hfile-fsops-test-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unique_dest_preserves_dotted_dir_names() {
+        let dir = temp_dir("unique");
+        fs::create_dir(dir.join("release.1.0")).unwrap();
+        fs::write(dir.join("notes.txt"), "hi").unwrap();
+
+        assert_eq!(
+            unique_dest_path(&dir, "release.1.0", true),
+            dir.join("release.1.0 (1)")
+        );
+        assert_eq!(
+            unique_dest_path(&dir, "notes.txt", false),
+            dir.join("notes (1).txt")
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_file_and_delete_permanently_keep_symlink_target_safe() {
+        let dir = temp_dir("perm");
+        let file = create_file(&dir, "hello.txt").unwrap();
+        assert!(file.is_file());
+        assert!(create_file(&dir, "hello.txt").is_err());
+
+        let target_dir = dir.join("real_dir");
+        fs::create_dir(&target_dir).unwrap();
+        fs::write(target_dir.join("keep.txt"), "safe").unwrap();
+        let link = dir.join("dir_link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target_dir, &link).unwrap();
+
+        let removed = delete_permanently(&[file.clone(), link.clone()]).unwrap();
+        assert_eq!(removed, 2);
+        assert!(!file.exists());
+        assert!(link.symlink_metadata().is_err());
+        assert!(target_dir.join("keep.txt").is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn computes_recursive_stats_and_toggles_executable() {
+        let dir = temp_dir("stats");
+        let sub = dir.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let f1 = dir.join("a.bin");
+        let f2 = sub.join("b.bin");
+        fs::write(&f1, [0u8; 10]).unwrap();
+        fs::write(&f2, [0u8; 25]).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let stats = compute_paths_stats(&[dir.clone()], &cancel);
+        assert_eq!(
+            stats,
+            DirStats {
+                files: 2,
+                dirs: 1,
+                bytes: 35,
+            }
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&f1, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(format_unix_mode(0o644), "rw-r--r-- (0644)");
+            set_executable(&f1, true).unwrap();
+            assert_eq!(
+                fs::metadata(&f1).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+            set_executable(&f1, false).unwrap();
+            assert_eq!(
+                fs::metadata(&f1).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

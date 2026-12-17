@@ -1,14 +1,17 @@
+mod dialogs;
 mod folder_peek;
 mod grid_zoom;
 
 use grid_zoom::GridLayout;
 
 use super::{background, worker_reply};
+use crate::archive::is_extractable;
 use crate::config::{shorten_home, user_home, ViewMode};
 use crate::fs_ops::{
     create_folder, encode_gnome_copied_files, encode_uri_list, format_duration, format_mtime,
-    format_size, open_in_terminal, open_with_default_app, parse_gnome_copied_files, parse_uri_list,
-    paste_paths, rename_path, scan_directory, sort_entries, trash_paths, FileMeta, MediaKind,
+    format_size, open_in_terminal, open_new_window, open_with_default_app,
+    parse_gnome_copied_files, parse_uri_list, paste_paths, rename_path, scan_directory,
+    sort_entries, trash_paths, FileMeta, MediaKind,
 };
 use crate::model::FileItem;
 use crate::ui::{rgba_to_texture, AppState};
@@ -342,6 +345,9 @@ impl TabView {
         list_scroll.set_vexpand(true);
         list_scroll.set_child(Some(&list_view));
 
+        let empty_page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        empty_page.set_hexpand(true);
+        empty_page.set_vexpand(true);
         let empty_box = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
         empty_box.set_halign(gtk4::Align::Center);
         empty_box.set_valign(gtk4::Align::Center);
@@ -357,13 +363,14 @@ impl TabView {
         empty_box.append(&empty_icon);
         empty_box.append(&empty_title);
         empty_box.append(&empty_sub);
+        empty_page.append(&empty_box);
 
         let content_stack = gtk4::Stack::new();
         content_stack.set_hexpand(true);
         content_stack.set_vexpand(true);
         content_stack.add_named(&grid_scroll, Some("grid"));
         content_stack.add_named(&list_scroll, Some("list"));
-        content_stack.add_named(&empty_box, Some("empty"));
+        content_stack.add_named(&empty_page, Some("empty"));
 
         root.append(&toolbar);
         root.append(&content_stack);
@@ -406,7 +413,7 @@ impl TabView {
 
         tab.setup_grid_factory(&grid_factory);
         tab.setup_list_factory(&list_factory);
-        tab.wire_events(&edit_path_btn, &term_btn);
+        tab.wire_events(&edit_path_btn, &term_btn, &empty_page);
         tab.watch_viewport();
         tab.apply_view_mode();
         tab.show_dir(initial_dir, false);
@@ -637,6 +644,7 @@ impl TabView {
         }
     }
 
+
     pub fn reload(self: &Rc<Self>) {
         self.peek.hide();
         let dir = self.current_dir.borrow().clone();
@@ -796,7 +804,10 @@ impl TabView {
     }
 
     pub fn paste(self: &Rc<Self>) {
-        let dest_dir = self.current_dir();
+        self.paste_into(self.current_dir());
+    }
+
+    pub fn paste_into(self: &Rc<Self>, dest_dir: PathBuf) {
         let tab_weak = Rc::downgrade(self);
 
         let clipboard = self.root.clipboard();
@@ -828,7 +839,12 @@ impl TabView {
         });
     }
 
-    fn execute_paste(self: &Rc<Self>, paths: Vec<PathBuf>, dest_dir: PathBuf, is_cut: bool) {
+    pub(super) fn execute_paste(
+        self: &Rc<Self>,
+        paths: Vec<PathBuf>,
+        dest_dir: PathBuf,
+        is_cut: bool,
+    ) {
         let tab_weak = Rc::downgrade(self);
         background(
             move || paste_paths(&paths, &dest_dir, is_cut),
@@ -955,16 +971,7 @@ impl TabView {
         let d_cancel = dialog.clone();
         cancel_btn.connect_clicked(move |_| d_cancel.close());
 
-        let key = gtk4::EventControllerKey::new();
-        let d_esc = dialog.clone();
-        key.connect_key_pressed(move |_, keyval, _, _| {
-            if keyval == gdk::Key::Escape {
-                d_esc.close();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        dialog.add_controller(key);
+        dialogs::attach_dialog_close_keys(&dialog);
 
         dialog.present();
         entry.grab_focus();
@@ -1053,16 +1060,7 @@ impl TabView {
         let d_cancel = dialog.clone();
         cancel_btn.connect_clicked(move |_| d_cancel.close());
 
-        let key = gtk4::EventControllerKey::new();
-        let d_esc = dialog.clone();
-        key.connect_key_pressed(move |_, keyval, _, _| {
-            if keyval == gdk::Key::Escape {
-                d_esc.close();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        dialog.add_controller(key);
+        dialogs::attach_dialog_close_keys(&dialog);
 
         dialog.present();
         entry.grab_focus();
@@ -1070,11 +1068,22 @@ impl TabView {
     }
 
     pub fn open_terminal_here(&self) {
-        let dir = self.current_dir();
+        self.open_terminal_in(&self.current_dir());
+    }
+
+    pub fn open_terminal_in(&self, dir: &Path) {
         let cmd = self.state.config.borrow().terminal_cmd.clone();
-        if let Err(e) = open_in_terminal(&dir, &cmd) {
+        if let Err(e) = open_in_terminal(dir, &cmd) {
             (self.callbacks.on_toast)(e);
         }
+    }
+
+    pub fn show_properties(self: &Rc<Self>, parent_win: Option<&gtk4::Window>) {
+        let mut paths = self.selected_paths();
+        if paths.is_empty() {
+            paths.push(self.current_dir());
+        }
+        self.prompt_properties(paths, parent_win);
     }
 
     pub fn activate_selected(self: &Rc<Self>) {
@@ -1168,7 +1177,12 @@ impl TabView {
         }
     }
 
-    fn wire_events(self: &Rc<Self>, edit_path_btn: &gtk4::Button, term_btn: &gtk4::Button) {
+    fn wire_events(
+        self: &Rc<Self>,
+        edit_path_btn: &gtk4::Button,
+        term_btn: &gtk4::Button,
+        empty_page: &gtk4::Box,
+    ) {
         {
             let tab_weak = Rc::downgrade(self);
             self.back_btn.connect_clicked(move |_| {
@@ -1335,10 +1349,11 @@ impl TabView {
             self.grid_scroll.add_controller(scroll);
         }
 
-        // Right-click background context menu on empty area
+        // Right-click background context menu on empty area (including empty directories)
         for container in [
             self.grid_scroll.upcast_ref::<gtk4::Widget>(),
             self.list_scroll.upcast_ref::<gtk4::Widget>(),
+            empty_page.upcast_ref::<gtk4::Widget>(),
         ] {
             let tab_weak = Rc::downgrade(self);
             let rclick = gtk4::GestureClick::new();
@@ -2000,19 +2015,42 @@ impl TabView {
 
         let pop = gtk4::Popover::new();
         pop.add_css_class("glass-popover");
+        pop.add_css_class("context-menu");
         pop.set_has_arrow(false);
-        pop.set_parent(anchor);
-        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        let (parent, px, py) = anchor
+            .compute_point(&self.root, &gtk4::graphene::Point::new(x as f32, y as f32))
+            .map(|pt| {
+                (
+                    self.root.upcast_ref::<gtk4::Widget>(),
+                    pt.x().round() as i32,
+                    pt.y().round() as i32,
+                )
+            })
+            .unwrap_or((anchor, x.round() as i32, y.round() as i32));
+        pop.set_parent(parent);
+        pop.set_pointing_to(Some(&gdk::Rectangle::new(px, py, 1, 1)));
 
-        let menu = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
-        menu.set_width_request(186);
+        let menu = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        menu.set_width_request(206);
 
-        let add_item = |label: &str, f: Box<dyn Fn()>| {
+        let add_item = |label: &str, shortcut: Option<&str>, danger: bool, f: Box<dyn Fn()>| {
             let btn = gtk4::Button::new();
             btn.add_css_class("crumb-btn");
+            btn.add_css_class("menu-item");
+            if danger {
+                btn.add_css_class("danger-item");
+            }
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 14);
             let lbl = gtk4::Label::new(Some(label));
             lbl.set_xalign(0.0);
-            btn.set_child(Some(&lbl));
+            lbl.set_hexpand(true);
+            row.append(&lbl);
+            if let Some(sc) = shortcut {
+                let sc_lbl = gtk4::Label::new(Some(sc));
+                sc_lbl.add_css_class("menu-shortcut");
+                row.append(&sc_lbl);
+            }
+            btn.set_child(Some(&row));
             let pop_c = pop.downgrade();
             btn.connect_clicked(move |_| {
                 if let Some(pop) = pop_c.upgrade() {
@@ -2025,23 +2063,67 @@ impl TabView {
 
         let add_sep = || {
             let sep = gtk4::Separator::new(gtk4::Orientation::Horizontal);
-            sep.set_margin_top(3);
-            sep.set_margin_bottom(3);
+            sep.add_css_class("menu-sep");
             menu.append(&sep);
         };
 
-        let has_sel = !self.selected_items().is_empty();
-        if let Some(item) = clicked_item.clone() {
-            let tab_c = Rc::clone(self);
-            add_item("打开", Box::new(move || tab_c.activate_selected()));
+        if let Some(item) = clicked_item {
+            let selected = self.selected_items();
+            let sel_count = selected.len();
+            let all_archives = !selected.is_empty()
+                && selected
+                    .iter()
+                    .all(|i| !i.is_dir() && is_extractable(&i.path()));
 
-            if item.is_dir() {
+            let tab_c = Rc::clone(self);
+            add_item(
+                "打开",
+                None,
+                false,
+                Box::new(move || tab_c.activate_selected()),
+            );
+
+            if sel_count == 1 && !item.is_dir() {
+                let tab_c = Rc::clone(self);
+                let p = item.path();
+                let win = self.window();
+                add_item(
+                    "打开方式…",
+                    None,
+                    false,
+                    Box::new(move || tab_c.prompt_open_with(p.clone(), win.as_ref())),
+                );
+
+                let tab_c = Rc::clone(self);
+                add_item(
+                    "极速预览",
+                    Some("Space"),
+                    false,
+                    Box::new(move || tab_c.trigger_quicklook()),
+                );
+            } else if sel_count == 1 && item.is_dir() {
                 let cb = Rc::clone(&self.callbacks);
                 let p = item.path();
                 add_item(
                     "在新标签页打开",
+                    None,
+                    false,
                     Box::new(move || (cb.on_open_new_tab)(p.clone())),
                 );
+
+                let tab_c = Rc::clone(self);
+                let p = item.path();
+                add_item(
+                    "在新窗口打开",
+                    None,
+                    false,
+                    Box::new(move || {
+                        if let Err(e) = open_new_window(&p) {
+                            (tab_c.callbacks.on_toast)(e);
+                        }
+                    }),
+                );
+
                 let cb = self.callbacks.clone();
                 let path = item.path();
                 let pinned = self.state.config.borrow().pinned_paths.contains(&path);
@@ -2051,68 +2133,211 @@ impl TabView {
                     } else {
                         "收藏文件夹"
                     },
+                    None,
+                    false,
                     Box::new(move || (cb.on_pin)(path.clone(), !pinned)),
                 );
-            } else {
+
                 let tab_c = Rc::clone(self);
+                let p = item.path();
                 add_item(
-                    "极速预览 (Space)",
-                    Box::new(move || tab_c.trigger_quicklook()),
+                    "在此处打开终端",
+                    None,
+                    false,
+                    Box::new(move || tab_c.open_terminal_in(&p)),
                 );
             }
+
+            if all_archives {
+                add_sep();
+                let tab_c = Rc::clone(self);
+                add_item(
+                    "解压到此处",
+                    None,
+                    false,
+                    Box::new(move || tab_c.extract_selected_here()),
+                );
+
+                let tab_c = Rc::clone(self);
+                let win = self.window();
+                add_item(
+                    "解压到…",
+                    None,
+                    false,
+                    Box::new(move || tab_c.prompt_extract_to(win.as_ref())),
+                );
+            }
+
             add_sep();
-        }
-
-        if has_sel {
             let tab_c = Rc::clone(self);
-            add_item("复制 (Ctrl+C)", Box::new(move || tab_c.copy_or_cut(false)));
-
-            let tab_c = Rc::clone(self);
-            add_item("剪切 (Ctrl+X)", Box::new(move || tab_c.copy_or_cut(true)));
-        }
-
-        let tab_c = Rc::clone(self);
-        add_item("粘贴到此目录 (Ctrl+V)", Box::new(move || tab_c.paste()));
-
-        let tab_c = Rc::clone(self);
-        add_item(
-            "复制路径 (Ctrl+Shift+C)",
-            Box::new(move || tab_c.copy_paths_as_text()),
-        );
-
-        if has_sel {
-            add_sep();
-            let tab_c = Rc::clone(self);
-            let win = self
-                .root
-                .root()
-                .and_then(|r| r.downcast::<gtk4::Window>().ok());
             add_item(
-                "重命名 (F2)",
-                Box::new(move || tab_c.prompt_rename(win.as_ref())),
+                "剪切",
+                Some("Ctrl+X"),
+                false,
+                Box::new(move || tab_c.copy_or_cut(true)),
             );
 
             let tab_c = Rc::clone(self);
-            add_item("移入回收站 (Del)", Box::new(move || tab_c.trash_selected()));
-        }
-
-        add_sep();
-        {
-            let tab_c = Rc::clone(self);
-            let win = self
-                .root
-                .root()
-                .and_then(|r| r.downcast::<gtk4::Window>().ok());
             add_item(
-                "新建文件夹 (Ctrl+Shift+N)",
+                "复制",
+                Some("Ctrl+C"),
+                false,
+                Box::new(move || tab_c.copy_or_cut(false)),
+            );
+
+            if sel_count == 1 && item.is_dir() {
+                let tab_c = Rc::clone(self);
+                let p = item.path();
+                add_item(
+                    "粘贴到文件夹",
+                    None,
+                    false,
+                    Box::new(move || tab_c.paste_into(p.clone())),
+                );
+            }
+
+            let tab_c = Rc::clone(self);
+            let win = self.window();
+            add_item(
+                "移动到…",
+                None,
+                false,
+                Box::new(move || tab_c.prompt_copy_or_move_to(true, win.as_ref())),
+            );
+
+            let tab_c = Rc::clone(self);
+            let win = self.window();
+            add_item(
+                "复制到…",
+                None,
+                false,
+                Box::new(move || tab_c.prompt_copy_or_move_to(false, win.as_ref())),
+            );
+
+            let tab_c = Rc::clone(self);
+            add_item(
+                "复制路径",
+                Some("Ctrl+Shift+C"),
+                false,
+                Box::new(move || tab_c.copy_paths_as_text()),
+            );
+
+            add_sep();
+            if sel_count == 1 {
+                let tab_c = Rc::clone(self);
+                let win = self.window();
+                add_item(
+                    "重命名",
+                    Some("F2"),
+                    false,
+                    Box::new(move || tab_c.prompt_rename(win.as_ref())),
+                );
+            }
+
+            let tab_c = Rc::clone(self);
+            let win = self.window();
+            add_item(
+                "压缩…",
+                None,
+                false,
+                Box::new(move || tab_c.prompt_compress(win.as_ref())),
+            );
+
+            let tab_c = Rc::clone(self);
+            add_item(
+                "移入回收站",
+                Some("Del"),
+                false,
+                Box::new(move || tab_c.trash_selected()),
+            );
+
+            let tab_c = Rc::clone(self);
+            let win = self.window();
+            add_item(
+                "永久删除",
+                Some("Shift+Del"),
+                true,
+                Box::new(move || tab_c.prompt_delete_permanently(win.as_ref())),
+            );
+
+            add_sep();
+            let tab_c = Rc::clone(self);
+            let win = self.window();
+            add_item(
+                "属性",
+                Some("Alt+Enter"),
+                false,
+                Box::new(move || tab_c.show_properties(win.as_ref())),
+            );
+        } else {
+            self.selection.unselect_all();
+
+            let tab_c = Rc::clone(self);
+            let win = self.window();
+            add_item(
+                "新建文件夹",
+                Some("Ctrl+Shift+N"),
+                false,
                 Box::new(move || tab_c.prompt_new_folder(win.as_ref())),
             );
-        }
-        {
+
+            let tab_c = Rc::clone(self);
+            let win = self.window();
+            add_item(
+                "新建文档",
+                None,
+                false,
+                Box::new(move || tab_c.prompt_new_file(win.as_ref())),
+            );
+
+            add_sep();
             let tab_c = Rc::clone(self);
             add_item(
-                "在终端打开 (F4)",
+                "粘贴",
+                Some("Ctrl+V"),
+                false,
+                Box::new(move || tab_c.paste()),
+            );
+
+            if self.list_store.n_items() > 0 {
+                let tab_c = Rc::clone(self);
+                add_item(
+                    "全选",
+                    Some("Ctrl+A"),
+                    false,
+                    Box::new(move || tab_c.select_all()),
+                );
+            }
+
+            add_sep();
+            let tab_c = Rc::clone(self);
+            add_item(
+                "在终端中打开",
+                Some("F4"),
+                false,
                 Box::new(move || tab_c.open_terminal_here()),
+            );
+
+            let tab_c = Rc::clone(self);
+            add_item(
+                "复制当前路径",
+                Some("Ctrl+Shift+C"),
+                false,
+                Box::new(move || tab_c.copy_paths_as_text()),
+            );
+
+            let tab_c = Rc::clone(self);
+            add_item("刷新", Some("F5"), false, Box::new(move || tab_c.reload()));
+
+            add_sep();
+            let tab_c = Rc::clone(self);
+            let win = self.window();
+            let cur_dir = self.current_dir();
+            add_item(
+                "属性",
+                Some("Alt+Enter"),
+                false,
+                Box::new(move || tab_c.prompt_properties(vec![cur_dir.clone()], win.as_ref())),
             );
         }
 

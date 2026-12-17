@@ -19,3 +19,6 @@
 @define-color hf_selected_text #1e40af;
 @define-color hf_folder_top #eff6ff;
 @define-color hf_folder_bottom #dbeafe;
+@define-color hf_danger #dc2626;
+@define-color hf_danger_bg rgba(220, 38, 38, 0.12);
+@define-color hf_menu_hover alpha(#0f172a, 0.07);
