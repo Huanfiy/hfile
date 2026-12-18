@@ -1,5 +1,6 @@
 mod archive;
 mod config;
+mod dir_jump;
 mod fs_ops;
 mod model;
 mod thumb;

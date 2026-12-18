@@ -679,6 +679,10 @@ impl Browser {
     fn set_show_hidden(&self, show: bool) {
         self.state.config.borrow_mut().show_hidden = show;
         self.refresh();
+        let tab = self.current();
+        if tab.jump_open() {
+            tab.scan_jump();
+        }
     }
 
     fn settings(self: &Rc<Self>) -> gtk::Popover {

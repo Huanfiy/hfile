@@ -1,4 +1,5 @@
 mod dialogs;
+mod dir_jump;
 mod folder_peek;
 mod grid_zoom;
 
@@ -219,6 +220,7 @@ pub struct TabView {
     path_stack: gtk4::Stack,
     crumb_box: gtk4::Box,
     path_entry: gtk4::Entry,
+    jump: dir_jump::Jump,
     search_entry: gtk4::SearchEntry,
     filter_text: RefCell<String>,
     scan_gen: Arc<AtomicU64>,
@@ -275,7 +277,7 @@ impl TabView {
         let path_entry = gtk4::Entry::new();
         path_entry.add_css_class("glass-entry");
         path_entry.set_hexpand(true);
-        path_entry.set_placeholder_text(Some("输入路径并回车（支持 ~）"));
+        path_entry.set_placeholder_text(Some("输入目录名或路径，空格分隔关键词"));
 
         path_stack.add_named(&crumb_scroll, Some("crumbs"));
         path_stack.add_named(&path_entry, Some("entry"));
@@ -373,7 +375,10 @@ impl TabView {
         content_stack.add_named(&empty_page, Some("empty"));
 
         root.append(&toolbar);
-        root.append(&content_stack);
+        let content = gtk4::Overlay::new();
+        content.set_child(Some(&content_stack));
+        let jump = dir_jump::Jump::new(&content, &path_stack);
+        root.append(&content);
 
         let tab = Rc::new(Self {
             id,
@@ -402,6 +407,7 @@ impl TabView {
             path_stack,
             crumb_box,
             path_entry,
+            jump,
             search_entry,
             filter_text: RefCell::new(String::new()),
             scan_gen: Arc::new(AtomicU64::new(0)),
@@ -413,7 +419,8 @@ impl TabView {
 
         tab.setup_grid_factory(&grid_factory);
         tab.setup_list_factory(&list_factory);
-        tab.wire_events(&edit_path_btn, &term_btn, &empty_page);
+        tab.wire_events(&term_btn, &empty_page);
+        tab.wire_jump(&edit_path_btn);
         tab.watch_viewport();
         tab.apply_view_mode();
         tab.show_dir(initial_dir, false);
@@ -497,19 +504,6 @@ impl TabView {
     pub fn focus_search(&self) {
         self.search_entry.grab_focus();
         self.search_entry.select_region(0, -1);
-    }
-
-    pub fn focus_path_entry(&self) {
-        let dir = self.current_dir.borrow().clone();
-        self.path_entry.set_text(&shorten_home(&dir));
-        self.path_stack.set_visible_child_name("entry");
-        self.path_entry.grab_focus();
-        self.path_entry.select_region(0, -1);
-    }
-
-    pub fn close_path_entry(&self) {
-        self.path_stack.set_visible_child_name("crumbs");
-        self.focus_content();
     }
 
     pub fn apply_view_mode(&self) {
@@ -611,12 +605,12 @@ impl TabView {
         self.current_dir.replace(resolved.clone());
         self.filter_text.borrow_mut().clear();
         self.search_entry.set_text("");
-        self.path_stack.set_visible_child_name("crumbs");
+        self.dismiss_jump();
         self.rebuild_breadcrumbs(&resolved);
         self.update_nav_buttons();
         self.update_star();
         (self.callbacks.on_title_changed)(self.id, self.title());
-        self.reload();
+        self.load_dir(true);
     }
 
     pub fn go_back(self: &Rc<Self>) {
@@ -649,6 +643,10 @@ impl TabView {
     }
 
     pub fn reload(self: &Rc<Self>) {
+        self.load_dir(false);
+    }
+
+    fn load_dir(self: &Rc<Self>, visit: bool) {
         self.peek.hide();
         let dir = self.current_dir.borrow().clone();
         let gen = self.scan_gen.fetch_add(1, Ordering::SeqCst) + 1;
@@ -666,6 +664,9 @@ impl TabView {
                     Ok(entries) => {
                         tab.all_entries.replace(entries);
                         tab.rebuild_list_model();
+                        if visit {
+                            tab.record_visit();
+                        }
                     }
                     Err(err) => {
                         tab.all_entries.borrow_mut().clear();
@@ -1156,14 +1157,20 @@ impl TabView {
             }
             let btn = gtk4::Button::with_label(&label);
             btn.add_css_class("crumb-btn");
-            if idx + 1 == len {
+            let current = idx + 1 == len;
+            if current {
                 btn.add_css_class("current");
+                btn.set_tooltip_text(Some("快速跳转目录"));
             }
             let tab_weak = Rc::downgrade(self);
             let p_click = seg_path.clone();
             btn.connect_clicked(move |_| {
                 if let Some(tab) = tab_weak.upgrade() {
-                    tab.navigate_to(p_click.clone(), true);
+                    if current {
+                        tab.open_jump("");
+                    } else {
+                        tab.navigate_to(p_click.clone(), true);
+                    }
                 }
             });
 
@@ -1180,12 +1187,7 @@ impl TabView {
         }
     }
 
-    fn wire_events(
-        self: &Rc<Self>,
-        edit_path_btn: &gtk4::Button,
-        term_btn: &gtk4::Button,
-        empty_page: &gtk4::Box,
-    ) {
+    fn wire_events(self: &Rc<Self>, term_btn: &gtk4::Button, empty_page: &gtk4::Box) {
         {
             let tab_weak = Rc::downgrade(self);
             self.back_btn.connect_clicked(move |_| {
@@ -1217,7 +1219,10 @@ impl TabView {
         pressed.connect_pressed(glib::clone!(
             #[weak]
             tab,
-            move |_, _, _, _| tab.peek.hide()
+            move |_, _, _, _| {
+                tab.peek.hide();
+                tab.dismiss_jump();
+            }
         ));
         self.content_stack.add_controller(pressed);
         self.star.connect_clicked(glib::clone!(
@@ -1227,55 +1232,11 @@ impl TabView {
         ));
         {
             let tab_weak = Rc::downgrade(self);
-            edit_path_btn.connect_clicked(move |_| {
-                if let Some(tab) = tab_weak.upgrade() {
-                    if tab.path_stack.visible_child_name().as_deref() == Some("entry") {
-                        tab.close_path_entry();
-                    } else {
-                        tab.focus_path_entry();
-                    }
-                }
-            });
-        }
-        {
-            let tab_weak = Rc::downgrade(self);
             term_btn.connect_clicked(move |_| {
                 if let Some(tab) = tab_weak.upgrade() {
                     tab.open_terminal_here();
                 }
             });
-        }
-        {
-            let tab_weak = Rc::downgrade(self);
-            self.path_entry.connect_activate(move |entry| {
-                let Some(tab) = tab_weak.upgrade() else {
-                    return;
-                };
-                let raw = entry.text().trim().to_string();
-                let target = if raw == "~" {
-                    user_home()
-                } else if let Some(rest) = raw.strip_prefix("~/") {
-                    user_home().join(rest)
-                } else {
-                    tab.current_dir().join(&raw)
-                };
-                tab.navigate_to(target, true);
-                tab.focus_content();
-            });
-        }
-        {
-            let tab_weak = Rc::downgrade(self);
-            let key = gtk4::EventControllerKey::new();
-            key.connect_key_pressed(move |_, k, _, _| {
-                if k == gdk::Key::Escape {
-                    if let Some(tab) = tab_weak.upgrade() {
-                        tab.close_path_entry();
-                    }
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
-            self.path_entry.add_controller(key);
         }
         {
             let tab_weak = Rc::downgrade(self);
@@ -1864,6 +1825,7 @@ impl TabView {
             }
             if let Some(tab) = tab.upgrade() {
                 tab.peek.hide();
+                tab.dismiss_jump();
                 for cell in tab.grid_cells.borrow().values() {
                     cell.borrow_mut().stop_hover();
                 }

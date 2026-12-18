@@ -93,9 +93,10 @@ impl TabView {
             #[weak]
             row,
             move |motion, x, y| {
-                if motion
-                    .current_event_state()
-                    .intersects(gdk::ModifierType::BUTTON1_MASK | gdk::ModifierType::BUTTON3_MASK)
+                if tab.jump_open()
+                    || motion.current_event_state().intersects(
+                        gdk::ModifierType::BUTTON1_MASK | gdk::ModifierType::BUTTON3_MASK,
+                    )
                 {
                     return;
                 }

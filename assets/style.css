@@ -240,6 +240,38 @@ passwordentry.glass-entry:focus-within {
     box-shadow: 0 0 0 1px alpha(@hf_accent, 0.16);
 }
 
+.dir-jump {
+    background: @hf_popup;
+    border: 1px solid @hf_line;
+    border-radius: 10px;
+    padding: 5px;
+    box-shadow: 0 6px 18px alpha(black, 0.14);
+}
+
+.dir-jump .status-text {
+    min-height: 24px;
+}
+
+.dir-jump button {
+    background: transparent;
+    color: @hf_text;
+    padding: 4px 10px;
+    min-height: 24px;
+    border: none;
+    border-radius: 6px;
+    box-shadow: none;
+    font-size: 13px;
+}
+
+.dir-jump button:hover {
+    background: @hf_menu_hover;
+}
+
+.dir-jump button.selected {
+    background: @hf_selection;
+    color: @hf_selected_text;
+}
+
 /* Grid */
 scrolledwindow.hfile-scroll,
 scrolledwindow.hfile-scroll > viewport,
