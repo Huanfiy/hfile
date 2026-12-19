@@ -90,7 +90,7 @@ impl TabView {
         self.path_stack.visible_child_name().as_deref() == Some("entry")
     }
 
-    pub(super) fn dismiss_jump(&self) {
+    pub(in crate::ui) fn dismiss_jump(&self) {
         if self.jump_open() {
             self.jump.panel.set_visible(false);
             self.jump.dirs.take();

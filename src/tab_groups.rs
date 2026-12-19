@@ -7,6 +7,8 @@ use std::{ops::Range, rc::Rc};
 pub struct Group {
     pub name: String,
     pub color: u8,
+    // Round-trip the old horizontal strip preference for windows still on that version.
+    #[serde(default)]
     pub folded: bool,
 }
 
@@ -152,14 +154,6 @@ pub fn move_tabs(
                     folded: false,
                 }));
             }
-            if slots[dst].group.as_ref().is_some_and(|g| g.folded) {
-                let mut expanded = (**slots[dst].group.as_ref().unwrap()).clone();
-                expanded.folded = false;
-                let expanded = Rc::new(expanded);
-                for slot in &mut slots[to.clone()] {
-                    slot.group = Some(expanded.clone());
-                }
-            }
             group = slots[dst].group.clone();
             if target.header() {
                 to.end
@@ -267,6 +261,6 @@ mod tests {
         move_tabs(&mut v, Tab(5), Header(2), Join, 0);
         assert_eq!(ids(&v), [1, 2, 3, 5, 4]);
         assert_eq!(spans(&v)[0].len, 3);
-        assert!(!spans(&v)[0].group.folded);
+        assert!(spans(&v)[0].group.folded);
     }
 }

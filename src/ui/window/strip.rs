@@ -1,3 +1,5 @@
+mod slide;
+
 use super::{Browser, Page};
 use crate::{
     config::Config,
@@ -8,6 +10,7 @@ use gtk4::{
     prelude::*,
     Orientation::{Horizontal, Vertical},
 };
+use slide::{Menu, Motion};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -17,7 +20,6 @@ use std::{
 struct Hit {
     part: Part,
     widget: gtk::Box,
-    container: Option<gtk::Box>,
     pinned: bool,
 }
 
@@ -31,8 +33,9 @@ struct Target {
 struct Drag {
     source: Part,
     pinned: bool,
-    origin: f64,
-    moving: bool,
+    origin: (f64, f64),
+    motion: Motion,
+    was_open: bool,
     target: Option<Target>,
     armed: bool,
     dwell: Option<glib::SourceId>,
@@ -41,12 +44,13 @@ struct Drag {
 pub(super) struct Grouping {
     hits: RefCell<Vec<Hit>>,
     drag: RefCell<Option<Drag>>,
-    click: RefCell<Option<(u64, glib::SourceId)>>,
+    menu: Menu,
     hint: gtk::Label,
 }
 
 impl Grouping {
     pub(super) fn new(overlay: &gtk::Overlay) -> Self {
+        let menu = Menu::new(overlay);
         let hint = gtk::Label::builder()
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
@@ -59,7 +63,7 @@ impl Grouping {
         Self {
             hits: RefCell::default(),
             drag: RefCell::default(),
-            click: RefCell::default(),
+            menu,
             hint,
         }
     }
@@ -126,7 +130,7 @@ impl Browser {
         self.schedule_save();
     }
 
-    pub(super) fn change_group(self: &Rc<Self>, id: u64, edit: impl FnOnce(&mut Group) -> bool) {
+    fn change_group(self: &Rc<Self>, id: u64, edit: impl FnOnce(&mut Group) -> bool) {
         let pinned = self.pin_path(id).is_some();
         let mut slots = self.slots(pinned);
         let Some(old) = slots
@@ -149,9 +153,6 @@ impl Browser {
     // Only the title strip is rebuilt. Page IDs, TabViews and lazy bookmarks stay intact.
     pub(super) fn render_strip(self: &Rc<Self>) {
         self.cancel_drag();
-        if let Some((_, timer)) = self.grouping.click.take() {
-            timer.remove();
-        }
         let mut hits = self.grouping.hits.borrow_mut();
         hits.clear();
         let pages = self.pages.borrow();
@@ -175,13 +176,11 @@ impl Browser {
                 self.strip.append(&line);
             }
             let members = &pages[r];
-            let mut container = None;
             if members.len() > 1 {
                 let g = first.group.as_ref().unwrap();
-                let bundle = gtk::Box::new(Horizontal, 1);
-                bundle.add_css_class("tab-bundle");
-                bundle.add_css_class(&format!("tone-{}", g.color % 4));
-                let head = gtk::Box::new(Horizontal, 6);
+                let head = gtk::Box::new(Horizontal, 8);
+                head.add_css_class("tab-bundle");
+                head.add_css_class(&format!("tone-{}", g.color % 4));
                 head.add_css_class("group-head");
                 head.set_cursor_from_name(Some("pointer"));
                 let dot = gtk::Box::new(Horizontal, 0);
@@ -199,30 +198,31 @@ impl Browser {
                     })
                     .build();
                 head.append(&name);
-                if g.folded {
-                    let count = gtk::Label::new(Some(&members.len().to_string()));
-                    count.add_css_class("group-count");
-                    count.set_valign(gtk::Align::Center);
-                    head.append(&count);
-                    if let Some(active) = members.iter().find(|p| p.id == self.active.get()) {
-                        let current = gtk::Label::builder()
-                            .label(active.label.label())
-                            .width_chars(5)
-                            .max_width_chars(12)
-                            .single_line_mode(true)
-                            .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                            .valign(gtk::Align::Center)
-                            .build();
-                        current.add_css_class("group-current");
-                        head.append(&current);
-                        self.reveal(&head);
-                    }
+                let divider = gtk::Separator::new(Vertical);
+                divider.set_valign(gtk::Align::Center);
+                divider.set_height_request(16);
+                head.append(&divider);
+                let last = members
+                    .iter()
+                    .rev()
+                    .max_by_key(|p| p.last_active.get())
+                    .unwrap();
+                // Fixed width: a different member must not move neighbouring targets.
+                let current = gtk::Label::builder()
+                    .label(last.label.label())
+                    .width_request(82)
+                    .max_width_chars(1)
+                    .single_line_mode(true)
+                    .xalign(0.)
+                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    .build();
+                current.add_css_class("group-last");
+                head.append(&current);
+                if last.id == self.active.get() {
+                    head.add_css_class("current");
+                    self.reveal(&head);
                 }
-                let arrow = gtk::Image::from_icon_name(if g.folded {
-                    "pan-end-symbolic"
-                } else {
-                    "pan-down-symbolic"
-                });
+                let arrow = gtk::Image::from_icon_name("pan-down-symbolic");
                 arrow.set_pixel_size(11);
                 head.append(&arrow);
                 let id = first.id;
@@ -232,25 +232,21 @@ impl Browser {
                 right.connect_pressed(move |gesture, _, _, _| {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
                     if let Some(browser) = weak.upgrade() {
+                        browser.cancel_drag();
                         browser.edit_group(id);
                     }
                 });
                 head.add_controller(right);
-                bundle.append(&head);
-                self.strip.append(&bundle);
+                self.strip.append(&head);
                 hits.push(Hit {
                     part: Part::Header(id),
                     widget: head,
-                    container: Some(bundle.clone()),
                     pinned,
                 });
-                if g.folded {
-                    continue;
-                }
-                container = Some(bundle);
+                continue;
             }
             for p in members {
-                container.as_ref().unwrap_or(&self.strip).append(&p.pill);
+                self.strip.append(&p.pill);
                 if p.id == self.active.get() {
                     p.pill.add_css_class("active");
                     self.reveal(&p.pill);
@@ -260,7 +256,6 @@ impl Browser {
                 hits.push(Hit {
                     part: Part::Tab(p.id),
                     widget: p.pill.clone(),
-                    container: container.clone(),
                     pinned,
                 });
             }
@@ -268,9 +263,6 @@ impl Browser {
     }
 
     fn edit_group(self: &Rc<Self>, id: u64) {
-        if let Some((_, timer)) = self.grouping.click.take() {
-            timer.remove();
-        }
         let Some(g) = self
             .pages
             .borrow()
@@ -381,47 +373,18 @@ impl Browser {
         entry.select_region(0, -1);
     }
 
-    fn click_part(self: &Rc<Self>, part: Part) {
-        let id = part.id();
-        if let Some((old, timer)) = self.grouping.click.take() {
-            timer.remove();
-            if old == id && part.header() {
-                self.edit_group(id);
-                return;
+    fn click_tab(self: &Rc<Self>, id: u64) {
+        if self.active.get() == id {
+            if let Some(root) = self.pin_path(id) {
+                self.current().show_dir(root, true);
             }
         }
-        if !part.header() {
-            if self.active.get() == id {
-                if let Some(root) = self.pin_path(id) {
-                    self.current().show_dir(root, true);
-                }
-            }
-            self.activate(id);
-            return;
-        }
-        let weak = Rc::downgrade(self);
-        let timer = glib::timeout_add_local_once(Duration::from_millis(215), move || {
-            if let Some(browser) = weak.upgrade() {
-                browser.grouping.click.take();
-                browser.change_group(id, |g| {
-                    g.folded = !g.folded;
-                    true
-                });
-            }
-        });
-        self.grouping.click.replace(Some((id, timer)));
+        self.activate(id);
     }
 
-    fn hit(&self, x: f64, whole: bool) -> Option<(Part, bool, f64)> {
+    fn hit(&self, x: f64) -> Option<(Part, bool, f64)> {
         self.grouping.hits.borrow().iter().find_map(|h| {
-            // A moving group cannot split its neighbour. Measure against the
-            // entire destination, not the particular member under the pointer.
-            let widget = if whole {
-                h.container.as_ref().unwrap_or(&h.widget)
-            } else {
-                &h.widget
-            };
-            let rect = widget.compute_bounds(&self.strip)?;
+            let rect = h.widget.compute_bounds(&self.strip)?;
             let fraction = (x - rect.x() as f64) / rect.width() as f64;
             (0.0..1.0)
                 .contains(&fraction)
@@ -430,6 +393,7 @@ impl Browser {
     }
 
     pub(super) fn wire_strip(self: &Rc<Self>) {
+        self.wire_slide();
         let gesture = gtk::GestureDrag::new();
         gesture.set_button(1);
         gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -438,7 +402,7 @@ impl Browser {
             let Some(browser) = weak.upgrade() else {
                 return;
             };
-            let Some((source, pinned, _)) = browser.hit(x, false) else {
+            let Some((source, pinned, _)) = browser.hit(x) else {
                 return;
             };
             if !source.header()
@@ -456,11 +420,18 @@ impl Browser {
                 return;
             }
             gesture.set_state(gtk::EventSequenceState::Claimed);
+            let was_open = browser.grouping.menu.header.get() == Some(source.id());
+            if source.header() {
+                browser.open_menu(source.id());
+            } else {
+                browser.hide_menu();
+            }
             browser.grouping.drag.replace(Some(Drag {
                 source,
                 pinned,
-                origin: x,
-                moving: false,
+                origin: (x, y),
+                motion: Motion::Press,
+                was_open,
                 target: None,
                 armed: false,
                 dwell: None,
@@ -477,15 +448,27 @@ impl Browser {
             let Some(browser) = weak.upgrade() else {
                 return;
             };
+            browser.drag_motion(dx, dy);
             let Some(mut drag) = browser.grouping.drag.take() else {
                 return;
             };
             browser.clear_feedback(&mut drag, true);
-            if !drag.moving {
-                if dx.hypot(dy) < 7. {
-                    browser.click_part(drag.source);
+            match drag.motion {
+                Motion::Press if drag.source.header() => {
+                    if drag.was_open || dy.abs() > 10. {
+                        browser.hide_menu();
+                    }
+                    return;
                 }
-                return;
+                Motion::Press => {
+                    browser.click_tab(drag.source.id());
+                    return;
+                }
+                Motion::Slide => {
+                    browser.choose_member();
+                    return;
+                }
+                Motion::Sort => (),
             }
             let Some(target) = drag.target else { return };
             if target.blocked || (target.zone == DropZone::Join && !drag.armed) {
@@ -519,29 +502,29 @@ impl Browser {
         }
         self.grouping.hint.set_visible(false);
         for hit in self.grouping.hits.borrow().iter() {
-            for widget in std::iter::once(&hit.widget).chain(hit.container.iter()) {
-                for class in [
-                    "drop-left",
-                    "drop-right",
-                    "drop-wait",
-                    "drop-ready",
-                    "drop-blocked",
-                ] {
-                    widget.remove_css_class(class);
-                }
-                if finish {
-                    widget.remove_css_class("drag-source");
-                }
+            let widget = &hit.widget;
+            for class in [
+                "drop-left",
+                "drop-right",
+                "drop-wait",
+                "drop-ready",
+                "drop-blocked",
+            ] {
+                widget.remove_css_class(class);
+            }
+            if finish {
+                widget.remove_css_class("drag-source");
             }
         }
     }
 
     pub(super) fn cancel_drag(&self) -> bool {
+        let open = self.hide_menu();
         if let Some(mut drag) = self.grouping.drag.take() {
             self.clear_feedback(&mut drag, true);
             true
         } else {
-            false
+            open
         }
     }
 
@@ -563,52 +546,45 @@ impl Browser {
     fn drag_motion(self: &Rc<Self>, dx: f64, dy: f64) {
         let mut state = self.grouping.drag.borrow_mut();
         let Some(drag) = state.as_mut() else { return };
-        if !drag.moving {
-            if dx.hypot(dy) < 7. {
+        if drag.motion == Motion::Press {
+            drag.motion = Motion::classify(drag.source.header(), dx, dy);
+            if drag.motion == Motion::Press {
                 return;
             }
-            drag.moving = true;
-            if let Some((_, timer)) = self.grouping.click.take() {
-                timer.remove();
+            if drag.motion == Motion::Sort {
+                self.hide_menu();
+                if let Some(hit) = self
+                    .grouping
+                    .hits
+                    .borrow()
+                    .iter()
+                    .find(|h| h.part == drag.source)
+                {
+                    hit.widget.add_css_class("drag-source");
+                }
             }
-            let hits = self.grouping.hits.borrow();
-            let Some(hit) = hits.iter().find(|h| h.part == drag.source) else {
-                return;
-            };
-            let widget = if drag.source.header() {
-                hit.container.as_ref().unwrap()
-            } else {
-                &hit.widget
-            };
-            widget.add_css_class("drag-source");
+        }
+        if drag.motion == Motion::Slide {
+            self.slide_to(drag.origin.0 + dx, drag.origin.1 + dy);
+            return;
         }
         let pages = self.pages.borrow();
         let page = |id| pages.iter().find(|p| p.id == id).unwrap();
-        let src = page(drag.source.id());
-        let target = if !drag.source.header() && src.group.is_some() && (17.0..=80.0).contains(&dy)
-        {
-            Some(Target {
-                part: drag.source,
-                zone: DropZone::Detach,
-                blocked: false,
-            })
-        } else if dy.abs() > 42. {
+        let target = if dy.abs() > 42. {
             None
         } else {
-            self.hit(drag.origin + dx, drag.source.header())
+            self.hit(drag.origin.0 + dx)
                 .and_then(|(part, pinned, fraction)| {
-                    let same = src.slot().same_group(&page(part.id()).slot());
-                    if part == drag.source || (drag.source.header() && same) {
+                    if part == drag.source {
                         return None;
                     }
-                    let zone =
-                        if !drag.source.header() && !same && (0.25..=0.75).contains(&fraction) {
-                            DropZone::Join
-                        } else if fraction < 0.5 {
-                            DropZone::Before
-                        } else {
-                            DropZone::After
-                        };
+                    let zone = if !drag.source.header() && (0.25..=0.75).contains(&fraction) {
+                        DropZone::Join
+                    } else if fraction < 0.5 {
+                        DropZone::Before
+                    } else {
+                        DropZone::After
+                    };
                     Some(Target {
                         part,
                         zone,
@@ -625,20 +601,15 @@ impl Browser {
         let Some(target) = target else { return };
         let hits = self.grouping.hits.borrow();
         let hit = hits.iter().find(|h| h.part == target.part).unwrap();
-        let bundle = hit.container.as_ref().unwrap_or(&hit.widget);
+        let widget = &hit.widget;
         if target.blocked {
             self.highlight(&hit.widget, "drop-blocked", "收藏与普通标签分区排列");
             return;
         }
         match target.zone {
-            DropZone::Detach => self.highlight(bundle, "drop-right", "松开移出分组"),
+            DropZone::Detach => unreachable!("only menu rows can detach"),
             DropZone::Before | DropZone::After => {
                 let left = target.zone == DropZone::Before;
-                let widget = if drag.source.header() || target.part.header() {
-                    bundle
-                } else {
-                    &hit.widget
-                };
                 if left {
                     self.highlight(widget, "drop-left", "移到左侧");
                 } else {
@@ -650,8 +621,8 @@ impl Browser {
                     .group
                     .as_ref()
                     .map_or_else(|| "创建分组".to_owned(), |g| format!("加入「{}」", g.name));
-                self.highlight(bundle, "drop-wait", &format!("停留以{action}"));
-                let widget = bundle.clone();
+                self.highlight(widget, "drop-wait", &format!("停留以{action}"));
+                let widget = widget.clone();
                 let weak = Rc::downgrade(self);
                 drag.dwell = Some(glib::timeout_add_local_once(
                     Duration::from_millis(300),

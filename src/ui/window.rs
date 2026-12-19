@@ -36,6 +36,7 @@ struct Page {
     state: PageState,
     pin: Option<PathBuf>,
     group: Option<Rc<Group>>,
+    last_active: Cell<i64>,
     pill: gtk::Box,
     label: gtk::Label,
     action: gtk::Button,
@@ -53,22 +54,28 @@ impl Page {
         !matches!(self.state, PageState::Bookmark)
     }
 
+    fn display_path(&self) -> PathBuf {
+        if let Some(root) = &self.pin {
+            return root.clone();
+        }
+        match &self.state {
+            PageState::Pending(saved) => saved.path.clone(),
+            PageState::Loaded(tab) => tab.current_dir(),
+            PageState::Bookmark => unreachable!("a bookmark always has a pin"),
+        }
+    }
+
     fn update(&self) {
-        let path = if let Some(root) = &self.pin {
+        let path = self.display_path();
+        if self.pin.is_some() {
             self.action.set_icon_name("starred-symbolic");
             self.action.set_tooltip_text(Some("取消收藏"));
             self.action.add_css_class("starred");
-            root.clone()
         } else {
             self.action.set_icon_name("window-close-symbolic");
             self.action.set_tooltip_text(Some("关闭标签 (Ctrl+W)"));
             self.action.remove_css_class("starred");
-            match &self.state {
-                PageState::Pending(saved) => saved.path.clone(),
-                PageState::Loaded(tab) => tab.current_dir(),
-                PageState::Bookmark => unreachable!("a bookmark always has a pin"),
-            }
-        };
+        }
         self.label.set_label(&TabView::folder_title(&path));
         self.pill.set_tooltip_text(Some(&path.to_string_lossy()));
     }
@@ -256,7 +263,11 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf, owner:
         #[weak]
         browser,
         move |win| {
-            if !win.is_active() || first_focus.replace(false) {
+            if !win.is_active() {
+                browser.cancel_drag();
+                return;
+            }
+            if first_focus.replace(false) {
                 return;
             }
             let latest = Config::load();
@@ -464,6 +475,7 @@ impl Browser {
             state: PageState::Bookmark,
             pin,
             group: None,
+            last_active: Cell::new(0),
             pill,
             label,
             action,
@@ -484,9 +496,7 @@ impl Browser {
                     let pages = browser.pages.borrow();
                     if let Some(page) = pages.iter().find(|p| p.id == id && p.pin.is_none()) {
                         page.update();
-                        if page.group.as_ref().is_some_and(|g| g.folded)
-                            && browser.active.get() == id
-                        {
+                        if page.group.is_some() && browser.active.get() == id {
                             browser.render_strip();
                         }
                     }
@@ -581,6 +591,13 @@ impl Browser {
                 .state = PageState::Loaded(tab);
         }
         self.active.set(id);
+        self.pages
+            .borrow()
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .last_active
+            .set(glib::monotonic_time());
         if let Some(ql) = self.preview.get() {
             ql.close();
         }
@@ -675,16 +692,8 @@ impl Browser {
             .position(|p| p.id == self.active.get())
             .unwrap();
         let delta = if reverse { pages.len() - 1 } else { 1 };
-        let page = &pages[(pos + delta) % pages.len()];
-        let next = page.id;
-        let folded = page.group.as_ref().is_some_and(|g| g.folded);
+        let next = pages[(pos + delta) % pages.len()].id;
         drop(pages);
-        if folded {
-            self.change_group(next, |g| {
-                g.folded = false;
-                true
-            });
-        }
         self.activate(next);
     }
 
@@ -918,6 +927,9 @@ impl Browser {
             return false;
         }
         if key == K::Escape && self.cancel_drag() {
+            return true;
+        }
+        if self.menu_key(key, ctrl || alt) {
             return true;
         }
         if ctrl && shift && !alt && key == K::t {

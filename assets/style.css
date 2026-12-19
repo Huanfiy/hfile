@@ -58,14 +58,26 @@ headerbar.hfile-header windowcontrols button.close:hover {
 
 .tab-divider { background: alpha(@hf_muted, 0.3); min-width: 1px; margin: 0 3px; }
 .tab-bundle { border-radius: 10px; padding: 2px; border: 1px solid transparent; }
-.tab-bundle .tab-pill { background: transparent; min-height: 22px; padding: 1px 4px 1px 9px; border-radius: 7px; }
-.tab-bundle .tab-pill:hover { background: alpha(@hf_card, 0.6); }
-.tab-bundle .tab-pill.active { background: @hf_card; border-color: @hf_edge; }
-.group-head { padding: 0 6px 0 8px; min-height: 26px; border-radius: 7px; color: @hf_label; font-size: 12.5px; font-weight: 600; }
-.group-head:hover { background: alpha(@hf_card, 0.52); }
+.group-head { padding: 0 7px; min-height: 25px; color: @hf_label; font-size: 12.5px; font-weight: 600; }
+.group-head:hover { box-shadow: inset 0 0 0 1px @hf_line; }
 .group-dot { min-width: 7px; min-height: 7px; border-radius: 12px; }
-.group-count { background: alpha(@hf_card, 0.72); font-size: 11px; min-width: 16px; min-height: 16px; border-radius: 5px; }
-.group-current { background: @hf_card; border-radius: 6px; font-weight: 600; padding: 1px 8px; color: @hf_text; }
+.group-last { color: @hf_secondary; font-weight: 400; }
+.group-head.current { box-shadow: 0 1px 4px alpha(black, 0.12); }
+.group-head.current .group-last { color: @hf_text; font-weight: 600; }
+.group-head.open { box-shadow: inset 0 0 0 1px alpha(@hf_accent, 0.72); }
+.group-menu {
+    background: @hf_popup;
+    padding: 5px;
+    border: 1px solid @hf_line;
+    border-radius: 11px;
+    box-shadow: 0 7px 22px alpha(black, 0.17);
+}
+.group-row { padding: 0 8px; border-radius: 7px; color: @hf_label; font-size: 13px; }
+.group-row.current { color: @hf_accent; font-weight: 600; }
+.group-row.pick { background: @hf_selection; color: @hf_selected_text; }
+.group-row .parent-path { color: @hf_muted; font-size: 11.5px; font-weight: 400; }
+.group-row.insert-above { box-shadow: inset 0 2px @hf_accent; }
+.group-row.insert-below { box-shadow: inset 0 -2px @hf_accent; }
 button.group-color { min-height: 20px; min-width: 20px; border-radius: 14px; padding: 0; border: 2px solid @hf_card; box-shadow: none; }
 button.group-color:hover { border-color: @hf_label; }
 .tab-bundle.tone-0 { background: alpha(@group_blue, 0.12); border-color: alpha(@group_blue, 0.16); }

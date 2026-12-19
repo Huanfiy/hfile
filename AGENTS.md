@@ -16,7 +16,7 @@ hfile 是独立的 Rust + GTK4 文件管理器，主要面向 Ubuntu GNOME X11�
 | --- | --- |
 | [src/main.rs](src/main.rs) · [src/config.rs](src/config.rs) | CLI、GTK 启动、渲染与主题选择、配置持久化及缓存根目录 |
 | [src/ui/window.rs](src/ui/window.rs) · [src/ui/history_buttons.rs](src/ui/history_buttons.rs) | 居中标签栏、按需恢复收藏标签（`pinned_paths`）、设置菜单、快捷键、鼠标侧键（GTK 4.14 X11 事件处理）、Toast、Quick Look 入口 |
-| [src/tab_groups.rs](src/tab_groups.rs) · [src/ui/window/strip.rs](src/ui/window/strip.rs) | 标签拖动、排序、分组与折叠；收藏组按 `pinned_paths` 顺序保存，普通组按会话中的普通标签顺序保存 |
+| [src/tab_groups.rs](src/tab_groups.rs) · [src/ui/window/strip.rs](src/ui/window/strip.rs) · [slide.rs](src/ui/window/strip/slide.rs) | 标签拖动、排序、分组与按住滑选；收藏组按 `pinned_paths` 顺序保存，普通组按会话中的普通标签顺序保存 |
 | [src/session.rs](src/session.rs) · [src/ui/window/workspace.rs](src/ui/window/workspace.rs) | 主窗口独占锁、会话快照、懒加载与撤销关闭；待恢复标签算工作标签，未访问的收藏入口不算 |
 | [src/ui/tab.rs](src/ui/tab.rs) · [src/model.rs](src/model.rs) | 导航、过滤、选择、右键菜单、网格/列表复用、视口调度、悬停和文件项模型 |
 | [src/ui/tab/dialogs.rs](src/ui/tab/dialogs.rs) | 新建文档、永久删除确认、解压缩/密码输入、压缩、移动/复制到、打开方式与文件属性对话框 |
