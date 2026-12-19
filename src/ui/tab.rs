@@ -22,7 +22,7 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -194,6 +194,13 @@ pub struct TabCallbacks {
     pub on_thumb_size_changed: Box<dyn Fn()>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scan {
+    Visit,
+    Reload,
+    Monitor,
+}
+
 pub struct TabView {
     pub id: u64,
     pub root: gtk4::Box,
@@ -224,6 +231,9 @@ pub struct TabView {
     jump: dir_jump::Jump,
     search_entry: gtk4::SearchEntry,
     filter_text: RefCell<String>,
+    dir_monitor: RefCell<Option<gio::FileMonitor>>,
+    refresh_timer: RefCell<Option<glib::SourceId>>,
+    scanning: Cell<bool>,
     scan_gen: Arc<AtomicU64>,
     viewport_dirty: Rc<Cell<bool>>,
     grid_cells: Rc<RefCell<HashMap<usize, Rc<RefCell<GridCell>>>>>,
@@ -411,6 +421,9 @@ impl TabView {
             jump,
             search_entry,
             filter_text: RefCell::new(String::new()),
+            dir_monitor: RefCell::new(None),
+            refresh_timer: RefCell::new(None),
+            scanning: Cell::new(false),
             scan_gen: Arc::new(AtomicU64::new(0)),
             viewport_dirty: Rc::new(Cell::new(true)),
             grid_cells,
@@ -619,7 +632,8 @@ impl TabView {
         self.update_nav_buttons();
         self.update_star();
         (self.callbacks.on_title_changed)(self.id, self.title());
-        self.load_dir(true);
+        self.watch_dir(&resolved);
+        self.load_dir(Scan::Visit);
     }
 
     pub fn go_back(self: &Rc<Self>) {
@@ -651,13 +665,60 @@ impl TabView {
     }
 
     pub fn reload(self: &Rc<Self>) {
-        self.load_dir(false);
+        self.load_dir(Scan::Reload);
     }
 
-    fn load_dir(self: &Rc<Self>, visit: bool) {
-        self.peek.hide();
-        let dir = self.current_dir.borrow().clone();
-        let gen = self.scan_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    fn watch_dir(self: &Rc<Self>, dir: &Path) {
+        if let Some(old) = self.dir_monitor.take() {
+            old.cancel();
+        }
+        let Ok(monitor) = gio::File::for_path(dir)
+            .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        else {
+            return; // Manual reload still works on filesystems without monitors.
+        };
+        let weak = Rc::downgrade(self);
+        monitor.connect_changed(move |_, _, _, _| {
+            if let Some(tab) = weak.upgrade() {
+                tab.queue_refresh();
+            }
+        });
+        self.dir_monitor.replace(Some(monitor));
+    }
+
+    fn queue_refresh(self: &Rc<Self>) {
+        // Batch bursts, and keep one trailing scan for changes during a slow read.
+        if self.refresh_timer.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local(Duration::from_millis(150), move || {
+            let Some(tab) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if tab.scanning.get() {
+                return glib::ControlFlow::Continue;
+            }
+            tab.refresh_timer.take();
+            tab.load_dir(Scan::Monitor);
+            glib::ControlFlow::Break
+        });
+        self.refresh_timer.replace(Some(timer));
+    }
+
+    fn load_dir(self: &Rc<Self>, scan: Scan) {
+        if let Some(timer) = self.refresh_timer.take() {
+            timer.remove();
+        }
+        self.scanning.set(true);
+        let dir = self.current_dir();
+        let gen = if scan == Scan::Monitor {
+            // A redundant notification must not cancel in-flight thumbnails.
+            self.scan_gen.load(Ordering::Relaxed)
+        } else {
+            self.peek.hide();
+            self.scan_gen.fetch_add(1, Ordering::SeqCst) + 1
+        };
         let tab_weak = Rc::downgrade(self);
         background(
             move || scan_directory(&dir),
@@ -668,11 +729,15 @@ impl TabView {
                 if tab.scan_gen.load(Ordering::Relaxed) != gen {
                     return;
                 }
+                tab.scanning.set(false);
                 match result {
                     Ok(entries) => {
+                        if scan == Scan::Monitor && entries == *tab.all_entries.borrow() {
+                            return;
+                        }
                         tab.all_entries.replace(entries);
-                        tab.rebuild_list_model();
-                        if visit {
+                        tab.update_list_model(scan == Scan::Monitor);
+                        if scan == Scan::Visit {
                             tab.record_visit();
                         }
                     }
@@ -690,6 +755,10 @@ impl TabView {
     }
 
     pub fn rebuild_list_model(&self) {
+        self.update_list_model(false);
+    }
+
+    fn update_list_model(&self, keep_selection: bool) {
         let cfg = self.state.config.borrow().clone();
         let filter = self.filter_text.borrow().to_lowercase();
         let all = self.all_entries.borrow();
@@ -703,10 +772,22 @@ impl TabView {
 
         sort_entries(&mut visible, cfg.sort_by, cfg.sort_asc, cfg.dirs_first);
 
+        // Restore by path, not index: a removed selection must not jump to its neighbor.
+        let selected = gtk4::Bitset::new_empty();
+        if keep_selection {
+            let paths: HashSet<_> = self.selected_paths().into_iter().collect();
+            for (i, entry) in visible.iter().enumerate() {
+                if paths.contains(&entry.path) {
+                    selected.add(i as u32);
+                }
+            }
+        }
         let items: Vec<FileItem> = visible.into_iter().map(FileItem::new).collect();
-
         let old_len = self.list_store.n_items();
         self.list_store.splice(0, old_len, &items);
+        if !selected.is_empty() {
+            self.selection.set_selection(&selected, &selected);
+        }
 
         if items.is_empty() {
             if !filter.is_empty() {

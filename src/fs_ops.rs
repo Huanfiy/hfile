@@ -83,7 +83,7 @@ impl MediaKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileMeta {
     pub path: PathBuf,
     pub name: String,
