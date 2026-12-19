@@ -1,3 +1,4 @@
+mod help;
 mod strip;
 mod workspace;
 
@@ -93,6 +94,7 @@ struct Browser {
     stack: gtk::Stack,
     overlay: gtk::Overlay,
     preview: OnceCell<Rc<QuickLook>>,
+    help: help::Help,
     status: gtk::Label,
     toast: gtk::Label,
     toast_timer: RefCell<Option<glib::SourceId>>,
@@ -164,6 +166,8 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf, owner:
     let hint = gtk::Label::new(Some("Space  预览     Ctrl + 滚轮  缩放"));
     hint.add_css_class("status-text");
     bar.append(&hint);
+    let help = help::Help::new();
+    bar.append(&help.button);
     body.append(&bar);
     overlay.set_child(Some(&body));
     let toast = gtk::Label::builder()
@@ -190,6 +194,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf, owner:
         stack,
         overlay,
         preview: OnceCell::new(),
+        help,
         status,
         toast,
         toast_timer: RefCell::default(),
@@ -224,6 +229,21 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf, owner:
             browser.state.save_config();
         }
     ));
+    browser.help.button.connect_toggled(glib::clone!(
+        #[weak]
+        browser,
+        move |button| {
+            let open = button.is_active();
+            if open {
+                browser.cancel_drag();
+                browser.current().dismiss_peek();
+            }
+            title.set_sensitive(!open);
+            view.set_sensitive(!open);
+            settings.set_sensitive(!open);
+            browser.help.update(&browser.overlay);
+        }
+    ));
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(glib::clone!(
@@ -241,7 +261,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf, owner:
             #[weak]
             browser,
             move |button| {
-                if browser.preview.get().is_some_and(|ql| ql.is_open()) {
+                if browser.help.is_open() || browser.preview.get().is_some_and(|ql| ql.is_open()) {
                     return;
                 }
                 let tab = browser.current();
@@ -926,6 +946,10 @@ impl Browser {
         {
             return false;
         }
+        let editing = focus.is_some_and(|w| w.is::<gtk::Editable>());
+        if self.help.key(key, editing, !ctrl && !alt) {
+            return true;
+        }
         if key == K::Escape && self.cancel_drag() {
             return true;
         }
@@ -958,7 +982,6 @@ impl Browser {
             return true;
         }
         let tab = self.current();
-        let editing = focus.is_some_and(|w| w.is::<gtk::Editable>());
         match (ctrl, alt, key) {
             (false, false, K::Escape) if tab.dismiss_peek() => (),
             (true, false, K::t) => self.duplicate(),

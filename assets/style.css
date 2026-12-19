@@ -501,6 +501,58 @@ listview.hfile-list > row:selected {
     color: @hf_secondary;
 }
 
+.help-button {
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    box-shadow: none;
+    color: @hf_secondary;
+    font-size: 11.5px;
+    min-height: 22px;
+    padding: 0 6px;
+}
+
+.help-button:hover, .help-button:checked {
+    background: @hf_menu_hover;
+    color: @hf_text;
+}
+
+.help-shade { background: rgba(5, 9, 17, 0.46); }
+
+.help-sheet {
+    margin: 20px;
+    background: @hf_popup;
+    color: @hf_text;
+    border: 1px solid @hf_line;
+    border-radius: 18px;
+    box-shadow: 0 12px 36px alpha(black, 0.22);
+    font-size: 13px;
+}
+
+.help-heading {
+    padding: 10px 14px 10px 24px;
+    border-bottom: 1px solid @hf_line;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.help-heading button { color: @hf_label; }
+.help-heading .status-text { font-weight: normal; }
+.help-columns { padding: 16px 26px 22px; }
+.help-section { color: mix(@hf_accent, @hf_selected_text, 0.5); font-size: 14px; font-weight: 700; margin-bottom: 4px; }
+
+.help-sheet .keycap {
+    background: @hf_menu_hover;
+    color: @hf_label;
+    border: 1px solid @hf_line;
+    border-radius: 6px;
+    padding: 2px 7px;
+    min-width: 11px;
+    min-height: 19px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
 .toast-pill {
     background: rgba(15, 23, 42, 0.92);
     color: #f8fafc;
