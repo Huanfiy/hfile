@@ -1,3 +1,4 @@
+use crate::tab_groups::{remove_pin, Span};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,8 @@ pub struct Config {
     pub window_height: i32,
     pub terminal_cmd: String,
     pub pinned_paths: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned_groups: Vec<Span>,
 }
 
 impl Default for Config {
@@ -69,12 +72,14 @@ impl Default for Config {
             window_height: 800,
             terminal_cmd: String::new(),
             pinned_paths: Vec::new(),
+            pinned_groups: Vec::new(),
         }
     }
 }
 
 enum Change<'a> {
     Pin(&'a Path, bool),
+    Layout(Vec<PathBuf>, Vec<Span>),
     Restore(bool),
 }
 
@@ -160,7 +165,17 @@ impl Config {
     }
 
     pub fn set_pinned(&mut self, path: &Path, pinned: bool) -> std::io::Result<()> {
-        self.pinned_paths = self.persist(Some(Change::Pin(path, pinned)))?;
+        (self.pinned_paths, self.pinned_groups) = self.persist(Some(Change::Pin(path, pinned)))?;
+        Ok(())
+    }
+
+    pub fn set_pin_layout(
+        &mut self,
+        paths: Vec<PathBuf>,
+        groups: Vec<Span>,
+    ) -> std::io::Result<()> {
+        (self.pinned_paths, self.pinned_groups) =
+            self.persist(Some(Change::Layout(paths, groups)))?;
         Ok(())
     }
 
@@ -177,7 +192,7 @@ impl Config {
     }
 
     // Merge shared preferences under a stable lock: config.toml itself is replaced by rename.
-    fn persist(&self, change: Option<Change<'_>>) -> std::io::Result<Vec<PathBuf>> {
+    fn persist(&self, change: Option<Change<'_>>) -> std::io::Result<(Vec<PathBuf>, Vec<Span>)> {
         let dir = Self::home_dir();
         fs::create_dir_all(&dir)?;
         let lock = fs::File::open(&dir)?;
@@ -188,13 +203,27 @@ impl Config {
             Ok(text) => {
                 let latest: Config = toml::from_str(&text).map_err(std::io::Error::other)?;
                 cfg.pinned_paths = latest.pinned_paths;
+                cfg.pinned_groups = latest.pinned_groups;
                 cfg.restore_session = latest.restore_session;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
         match change {
-            Some(Change::Pin(path, false)) => cfg.pinned_paths.retain(|p| p != path),
+            Some(Change::Layout(paths, groups)) => {
+                if cfg.pinned_paths != self.pinned_paths || cfg.pinned_groups != self.pinned_groups
+                {
+                    return Err(std::io::Error::other("其他窗口已更新收藏，请重试"));
+                }
+                cfg.pinned_paths = paths;
+                cfg.pinned_groups = groups;
+            }
+            Some(Change::Pin(path, false)) => {
+                if let Some(i) = cfg.pinned_paths.iter().position(|p| p == path) {
+                    cfg.pinned_paths.remove(i);
+                    remove_pin(&mut cfg.pinned_groups, i);
+                }
+            }
             Some(Change::Pin(path, true)) if !cfg.pinned_paths.iter().any(|p| p == path) => {
                 cfg.pinned_paths.push(path.to_owned());
             }
@@ -210,7 +239,7 @@ impl Config {
         let text = toml::to_string_pretty(&cfg).map_err(std::io::Error::other)?;
         fs::write(&tmp, text)?;
         fs::rename(&tmp, &path)?;
-        Ok(cfg.pinned_paths)
+        Ok((cfg.pinned_paths, cfg.pinned_groups))
     }
 
     pub fn default_start_dir() -> PathBuf {

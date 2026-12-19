@@ -53,8 +53,36 @@ headerbar.hfile-header windowcontrols button.close:hover {
 }
 
 .tab-strip {
-    padding: 1px 3px;
+    padding: 0 3px;
 }
+
+.tab-divider { background: alpha(@hf_muted, 0.3); min-width: 1px; margin: 0 3px; }
+.tab-bundle { border-radius: 10px; padding: 2px; border: 1px solid transparent; }
+.tab-bundle .tab-pill { background: transparent; min-height: 22px; padding: 1px 4px 1px 9px; border-radius: 7px; }
+.tab-bundle .tab-pill:hover { background: alpha(@hf_card, 0.6); }
+.tab-bundle .tab-pill.active { background: @hf_card; border-color: @hf_edge; }
+.group-head { padding: 0 6px 0 8px; min-height: 26px; border-radius: 7px; color: @hf_label; font-size: 12.5px; font-weight: 600; }
+.group-head:hover { background: alpha(@hf_card, 0.52); }
+.group-dot { min-width: 7px; min-height: 7px; border-radius: 12px; }
+.group-count { background: alpha(@hf_card, 0.72); font-size: 11px; min-width: 16px; min-height: 16px; border-radius: 5px; }
+.group-current { background: @hf_card; border-radius: 6px; font-weight: 600; padding: 1px 8px; color: @hf_text; }
+button.group-color { min-height: 20px; min-width: 20px; border-radius: 14px; padding: 0; border: 2px solid @hf_card; box-shadow: none; }
+button.group-color:hover { border-color: @hf_label; }
+.tab-bundle.tone-0 { background: alpha(@group_blue, 0.12); border-color: alpha(@group_blue, 0.16); }
+.tab-bundle.tone-1 { background: alpha(@group_green, 0.12); border-color: alpha(@group_green, 0.16); }
+.tab-bundle.tone-2 { background: alpha(@group_violet, 0.12); border-color: alpha(@group_violet, 0.16); }
+.tab-bundle.tone-3 { background: alpha(@group_amber, 0.12); border-color: alpha(@group_amber, 0.16); }
+.tone-0 .group-dot, button.group-color.tone-0 { background: @group_blue; }
+.tone-1 .group-dot, button.group-color.tone-1 { background: @group_green; }
+.tone-2 .group-dot, button.group-color.tone-2 { background: @group_violet; }
+.tone-3 .group-dot, button.group-color.tone-3 { background: @group_amber; }
+.tab-strip .drag-source { opacity: 0.4; }
+.tab-strip .drop-left { box-shadow: inset 2px 0 @hf_accent; }
+.tab-strip .drop-right { box-shadow: inset -2px 0 @hf_accent; }
+.tab-strip .drop-wait { background: @hf_selection; box-shadow: inset 0 0 0 1px @hf_accent; }
+.tab-strip .drop-ready { background: @hf_selection; box-shadow: inset 0 0 0 2px @hf_accent; }
+.tab-strip .drop-blocked { box-shadow: inset 0 0 0 1px @hf_danger; }
+.drop-hint { background: @hf_popup; border: 1px solid @hf_line; padding: 6px 12px; border-radius: 8px; color: @hf_text; font-size: 12px; box-shadow: 0 3px 10px alpha(black, 0.1); }
 
 .tab-pill {
     background: @hf_button;

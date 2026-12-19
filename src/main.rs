@@ -4,6 +4,7 @@ mod dir_jump;
 mod fs_ops;
 mod model;
 mod session;
+mod tab_groups;
 mod thumb;
 mod ui;
 

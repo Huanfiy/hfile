@@ -1,3 +1,4 @@
+mod strip;
 mod workspace;
 
 use super::{
@@ -9,6 +10,7 @@ use crate::{
     config::{Config, SortBy, Theme, ViewMode},
     fs_ops::format_size,
     session::{Owner, TabSnapshot},
+    tab_groups::{self, Group, Slot},
     thumb,
 };
 use gtk4::{
@@ -33,6 +35,7 @@ struct Page {
     id: u64,
     state: PageState,
     pin: Option<PathBuf>,
+    group: Option<Rc<Group>>,
     pill: gtk::Box,
     label: gtk::Label,
     action: gtk::Button,
@@ -75,6 +78,7 @@ struct Browser {
     window: glib::WeakRef<gtk::ApplicationWindow>,
     state: Rc<AppState>,
     strip: gtk::Box,
+    grouping: strip::Grouping,
     pages: RefCell<Vec<Page>>,
     workspace: workspace::Workspace,
     active: Cell<u64>,
@@ -171,6 +175,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf, owner:
         window: window.downgrade(),
         state,
         strip,
+        grouping: strip::Grouping::new(&overlay),
         pages: RefCell::default(),
         workspace: workspace::Workspace::new(owner),
         active: Cell::new(0),
@@ -241,6 +246,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf, owner:
             }
         ),
     );
+    browser.wire_strip();
     browser.sync_pins();
     browser.start_workspace(dir);
     // Each desktop launch is a new process. Pick up edits from other windows
@@ -264,11 +270,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf, owner:
                     browser.schedule_save();
                 }
             }
-            let pins = latest.pinned_paths;
-            if pins != browser.state.config.borrow().pinned_paths {
-                browser.state.config.borrow_mut().pinned_paths = pins;
-                browser.sync_pins();
-            }
+            browser.refresh_pins(latest);
         }
     ));
     // The window owns the controller. All callbacks back into it are weak.
@@ -339,6 +341,16 @@ impl Browser {
         });
     }
 
+    fn refresh_pins(self: &Rc<Self>, latest: Config) {
+        let mut cfg = self.state.config.borrow_mut();
+        if cfg.pinned_paths != latest.pinned_paths || cfg.pinned_groups != latest.pinned_groups {
+            cfg.pinned_paths = latest.pinned_paths;
+            cfg.pinned_groups = latest.pinned_groups;
+            drop(cfg);
+            self.sync_pins();
+        }
+    }
+
     fn sync_pins(self: &Rc<Self>) {
         let cfg = self.state.config.borrow();
         let pins = &cfg.pinned_paths;
@@ -346,10 +358,10 @@ impl Browser {
         pages.retain_mut(|page| {
             if page.pin.as_ref().is_some_and(|path| !pins.contains(path)) {
                 if !page.is_open() {
-                    self.strip.remove(&page.pill);
                     return false;
                 }
                 page.pin = None;
+                page.group = None;
             }
             true
         });
@@ -374,19 +386,30 @@ impl Browser {
                 .and_then(|path| pins.iter().position(|v| v == path))
                 .unwrap_or(usize::MAX)
         });
-        let mut prev = None;
+        let mut slots: Vec<_> = pages
+            .iter()
+            .filter(|p| p.pin.is_some())
+            .map(|p| Slot {
+                id: p.id,
+                group: None,
+            })
+            .collect();
+        tab_groups::restore(&mut slots, &cfg.pinned_groups);
+        slots.extend(pages.iter().filter(|p| p.pin.is_none()).map(Page::slot));
+        tab_groups::dissolve_singles(&mut slots);
+        for (page, slot) in pages.iter_mut().zip(slots) {
+            page.group = slot.group;
+        }
         for page in pages.iter() {
-            self.strip.reorder_child_after(&page.pill, prev);
-            prev = Some(&page.pill);
             page.update();
             if let Some(tab) = page.tab() {
                 tab.update_star();
             }
-            if page.id == self.active.get() {
-                self.reveal(&page.pill);
-            }
         }
+        drop(pages);
+        drop(cfg);
         if self.active.get() != 0 {
+            self.render_strip();
             self.schedule_save();
         }
     }
@@ -401,8 +424,8 @@ impl Browser {
         self.serial.set(id);
         let label = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::Middle)
-            .width_chars(9)
-            .max_width_chars(18)
+            .width_chars(5)
+            .max_width_chars(14)
             .xalign(0.5)
             .build();
         label.add_css_class("tab-label");
@@ -413,41 +436,18 @@ impl Browser {
         pill.append(&label);
         pill.append(&action);
         let browser = self;
-        let click = gtk::GestureClick::new();
-        click.set_button(0);
-        click.connect_pressed(glib::clone!(
+        pill.set_cursor_from_name(Some("pointer"));
+        let middle = gtk::GestureClick::new();
+        middle.set_button(2);
+        middle.connect_pressed(glib::clone!(
             #[weak]
             browser,
-            #[weak]
-            action,
-            move |gesture, _, x, y| {
-                // The star/close button must not activate its parent tab on press.
-                if gesture
-                    .widget()
-                    .and_then(|w| action.compute_bounds(&w))
-                    .is_some_and(|r| {
-                        r.contains_point(&gtk::graphene::Point::new(x as f32, y as f32))
-                    })
-                {
-                    return;
-                }
-                match gesture.current_button() {
-                    1 if browser.active.get() == id => {
-                        if let Some(root) = browser.pin_path(id) {
-                            browser.current().show_dir(root, true);
-                        }
-                        browser.activate(id);
-                    }
-                    1 => browser.activate(id),
-                    2 => {
-                        gesture.set_state(gtk::EventSequenceState::Claimed);
-                        browser.close(id);
-                    }
-                    _ => (),
-                }
+            move |gesture, _, _, _| {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                browser.close(id);
             }
         ));
-        pill.add_controller(click);
+        pill.add_controller(middle);
         action.connect_clicked(glib::clone!(
             #[weak]
             browser,
@@ -459,11 +459,11 @@ impl Browser {
                 }
             }
         ));
-        self.strip.append(&pill);
         Page {
             id,
             state: PageState::Bookmark,
             pin,
+            group: None,
             pill,
             label,
             action,
@@ -484,6 +484,11 @@ impl Browser {
                     let pages = browser.pages.borrow();
                     if let Some(page) = pages.iter().find(|p| p.id == id && p.pin.is_none()) {
                         page.update();
+                        if page.group.as_ref().is_some_and(|g| g.folded)
+                            && browser.active.get() == id
+                        {
+                            browser.render_strip();
+                        }
                     }
                 }
             )),
@@ -579,18 +584,11 @@ impl Browser {
         if let Some(ql) = self.preview.get() {
             ql.close();
         }
-        for page in self.pages.borrow().iter() {
-            if page.id == id {
-                let tab = page.tab().unwrap();
-                page.pill.add_css_class("active");
-                self.stack.set_visible_child(&tab.root);
-                self.title(&tab.title());
-                tab.focus_content();
-                self.reveal(&page.pill);
-            } else {
-                page.pill.remove_css_class("active");
-            }
-        }
+        let tab = self.current();
+        self.stack.set_visible_child(&tab.root);
+        self.title(&tab.title());
+        tab.focus_content();
+        self.render_strip();
         self.update_status();
         self.schedule_save();
     }
@@ -646,17 +644,21 @@ impl Browser {
                 remove_pill,
             } => {
                 let index = pages.iter().position(|p| p.id == id).unwrap();
-                let position = pages[..index].iter().filter(|p| p.pin.is_none()).count();
-                self.workspace
-                    .remember_closed(position, pages[index].snapshot().unwrap());
+                self.workspace.remember_closed(&pages, index);
                 let old = std::mem::replace(&mut pages[index].state, PageState::Bookmark);
                 if remove_pill {
-                    self.strip.remove(&pages.remove(index).pill);
+                    pages.remove(index);
+                    let mut slots: Vec<_> = pages.iter().map(Page::slot).collect();
+                    tab_groups::dissolve_singles(&mut slots);
+                    for (page, slot) in pages.iter_mut().zip(slots) {
+                        page.group = slot.group;
+                    }
                 }
                 drop(pages);
                 if self.active.get() == id {
                     self.activate(next_live);
                 } else {
+                    self.render_strip();
                     self.schedule_save();
                 }
                 if let PageState::Loaded(tab) = old {
@@ -673,8 +675,16 @@ impl Browser {
             .position(|p| p.id == self.active.get())
             .unwrap();
         let delta = if reverse { pages.len() - 1 } else { 1 };
-        let next = pages[(pos + delta) % pages.len()].id;
+        let page = &pages[(pos + delta) % pages.len()];
+        let next = page.id;
+        let folded = page.group.as_ref().is_some_and(|g| g.folded);
         drop(pages);
+        if folded {
+            self.change_group(next, |g| {
+                g.folded = false;
+                true
+            });
+        }
         self.activate(next);
     }
 
@@ -906,6 +916,9 @@ impl Browser {
             .is_some_and(|w| w.ancestor(gtk::Popover::static_type()).is_some())
         {
             return false;
+        }
+        if key == K::Escape && self.cancel_drag() {
+            return true;
         }
         if ctrl && shift && !alt && key == K::t {
             self.reopen_closed();

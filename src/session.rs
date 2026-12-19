@@ -38,6 +38,8 @@ pub struct Session {
     // Index in tabs, excluding idle bookmarks; not an index into the GTK strip.
     pub active: usize,
     pub tabs: Vec<TabSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<crate::tab_groups::Span>,
 }
 
 pub struct Owner {
@@ -128,6 +130,7 @@ mod tests {
         pin.pin = Some(dir.join("usb"));
         let session = Session {
             active: 1,
+            groups: vec![],
             tabs: vec![
                 pin,
                 TabSnapshot::new(dir.join("工作"), &[], &[dir.join("next")]),
