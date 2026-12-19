@@ -3,6 +3,7 @@ mod config;
 mod dir_jump;
 mod fs_ops;
 mod model;
+mod session;
 mod thumb;
 mod ui;
 
@@ -56,16 +57,19 @@ fn setup_runtime() {
 
 fn main() -> glib::ExitCode {
     let mut args = std::env::args_os().skip(1);
-    let dir = match args.next() {
+    let arg = args.next();
+    let untargeted = arg.is_none();
+    let dir = match arg {
         Some(arg) if arg == "--help" || arg == "-h" => {
-            println!("Usage: hfile [DIRECTORY]");
+            println!("Usage: hfile [DIRECTORY | --new-window]\nWithout arguments, resume the last session. --new-window opens home separately.");
             return glib::ExitCode::SUCCESS;
         }
+        Some(arg) if arg == "--new-window" => Config::default_start_dir(),
         Some(arg) => PathBuf::from(arg),
         None => Config::default_start_dir(),
     };
     if args.next().is_some() || !dir.is_dir() {
-        eprintln!("Usage: hfile [DIRECTORY] (expected one existing directory)");
+        eprintln!("Usage: hfile [DIRECTORY | --new-window] (expected one existing directory)");
         return glib::ExitCode::FAILURE;
     }
     let dir = dir.canonicalize().unwrap_or(dir);
@@ -93,7 +97,15 @@ fn main() -> glib::ExitCode {
             &state.css_provider,
             gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
-        ui::window::present(app, state, dir.clone());
+        let owner = if untargeted {
+            session::Owner::acquire(Config::home_dir()).unwrap_or_else(|e| {
+                eprintln!("无法锁定会话，使用临时窗口：{e}");
+                None
+            })
+        } else {
+            None
+        };
+        ui::window::present(app, state, dir.clone(), owner);
     });
     app.run_with_args(&["hfile"])
 }

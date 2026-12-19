@@ -32,5 +32,5 @@ printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=hfile' \
     'SingleMainWindow=false' "Exec=\"$bin\" %f" "Icon=$root/assets/hfile.svg" 'Terminal=false' \
     'Categories=System;FileTools;FileManager;' 'StartupWMClass=hfile' 'Actions=new-window;' \
     '' '[Desktop Action new-window]' 'Name=New Window' 'Name[zh_CN]=新建窗口' \
-    "Exec=\"$bin\"" >"$desktop"
+    "Exec=\"$bin\" --new-window" >"$desktop"
 printf 'Installed %s and %s\n' "$bin" "$desktop"

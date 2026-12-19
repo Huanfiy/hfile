@@ -1,3 +1,5 @@
+mod workspace;
+
 use super::{
     quicklook::QuickLook,
     tab::{TabCallbacks, TabView},
@@ -6,6 +8,7 @@ use super::{
 use crate::{
     config::{Config, SortBy, Theme, ViewMode},
     fs_ops::format_size,
+    session::{Owner, TabSnapshot},
     thumb,
 };
 use gtk4::{
@@ -20,10 +23,15 @@ use std::{
     time::Duration,
 };
 
+enum PageState {
+    Bookmark,
+    Pending(TabSnapshot),
+    Loaded(Rc<TabView>),
+}
+
 struct Page {
     id: u64,
-    // A restored bookmark has only a pill until it is visited.
-    tab: Option<Rc<TabView>>,
+    state: PageState,
     pin: Option<PathBuf>,
     pill: gtk::Box,
     label: gtk::Label,
@@ -31,6 +39,17 @@ struct Page {
 }
 
 impl Page {
+    fn tab(&self) -> Option<&Rc<TabView>> {
+        match &self.state {
+            PageState::Loaded(tab) => Some(tab),
+            _ => None,
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        !matches!(self.state, PageState::Bookmark)
+    }
+
     fn update(&self) {
         let path = if let Some(root) = &self.pin {
             self.action.set_icon_name("starred-symbolic");
@@ -41,7 +60,11 @@ impl Page {
             self.action.set_icon_name("window-close-symbolic");
             self.action.set_tooltip_text(Some("关闭标签 (Ctrl+W)"));
             self.action.remove_css_class("starred");
-            self.tab.as_ref().unwrap().current_dir()
+            match &self.state {
+                PageState::Pending(saved) => saved.path.clone(),
+                PageState::Loaded(tab) => tab.current_dir(),
+                PageState::Bookmark => unreachable!("a bookmark always has a pin"),
+            }
         };
         self.label.set_label(&TabView::folder_title(&path));
         self.pill.set_tooltip_text(Some(&path.to_string_lossy()));
@@ -53,6 +76,7 @@ struct Browser {
     state: Rc<AppState>,
     strip: gtk::Box,
     pages: RefCell<Vec<Page>>,
+    workspace: workspace::Workspace,
     active: Cell<u64>,
     serial: Cell<u64>,
     stack: gtk::Stack,
@@ -63,7 +87,7 @@ struct Browser {
     toast_timer: RefCell<Option<glib::SourceId>>,
 }
 
-pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
+pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf, owner: Option<Owner>) {
     let cfg = state.config.borrow().clone();
     let window = gtk::ApplicationWindow::builder()
         .application(app)
@@ -148,6 +172,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
         state,
         strip,
         pages: RefCell::default(),
+        workspace: workspace::Workspace::new(owner),
         active: Cell::new(0),
         serial: Cell::new(0),
         stack,
@@ -180,7 +205,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
             };
             browser.state.config.borrow_mut().view_mode = mode;
             button.set_icon_name(view_icon(mode));
-            for tab in browser.pages.borrow().iter().filter_map(|p| p.tab.as_ref()) {
+            for tab in browser.pages.borrow().iter().filter_map(Page::tab) {
                 tab.apply_view_mode();
             }
             browser.current().focus_content();
@@ -217,12 +242,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
         ),
     );
     browser.sync_pins();
-    let start = browser.pin_id(&dir);
-    if let Some(id) = start {
-        browser.activate(id);
-    } else {
-        browser.open(dir);
-    }
+    browser.start_workspace(dir);
     // Each desktop launch is a new process. Pick up edits from other windows
     // on refocus, without a file monitor or an extra read at startup.
     let first_focus = Cell::new(true);
@@ -238,6 +258,11 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
                 let mut cfg = browser.state.config.borrow_mut();
                 cfg.folder_preview_percent = latest.folder_preview_percent;
                 cfg.folder_preview_delay_ms = latest.folder_preview_delay_ms;
+                if cfg.restore_session != latest.restore_session {
+                    cfg.restore_session = latest.restore_session;
+                    drop(cfg);
+                    browser.schedule_save();
+                }
             }
             let pins = latest.pinned_paths;
             if pins != browser.state.config.borrow().pinned_paths {
@@ -255,6 +280,7 @@ pub fn present(app: &gtk::Application, state: Rc<AppState>, dir: PathBuf) {
             let mut cfg = browser.state.config.borrow_mut();
             (cfg.window_width, cfg.window_height) = win.default_size();
         }
+        browser.save_workspace();
         browser.state.save_config();
         glib::Propagation::Proceed
     });
@@ -274,7 +300,8 @@ impl Browser {
             .borrow()
             .iter()
             .find(|p| p.id == self.active.get())
-            .and_then(|p| p.tab.clone())
+            .and_then(Page::tab)
+            .cloned()
             .expect("the active page is loaded")
     }
 
@@ -318,7 +345,7 @@ impl Browser {
         let mut pages = self.pages.borrow_mut();
         pages.retain_mut(|page| {
             if page.pin.as_ref().is_some_and(|path| !pins.contains(path)) {
-                if page.tab.is_none() {
+                if !page.is_open() {
                     self.strip.remove(&page.pill);
                     return false;
                 }
@@ -334,7 +361,7 @@ impl Browser {
             if let Some(page) = pages.iter_mut().find(|p| {
                 p.id == self.active.get()
                     && p.pin.is_none()
-                    && p.tab.as_ref().is_some_and(|t| t.current_dir() == *path)
+                    && p.tab().is_some_and(|t| t.current_dir() == *path)
             }) {
                 page.pin = Some(path.clone());
             } else {
@@ -352,21 +379,20 @@ impl Browser {
             self.strip.reorder_child_after(&page.pill, prev);
             prev = Some(&page.pill);
             page.update();
-            if let Some(tab) = &page.tab {
+            if let Some(tab) = page.tab() {
                 tab.update_star();
             }
             if page.id == self.active.get() {
                 self.reveal(&page.pill);
             }
         }
+        if self.active.get() != 0 {
+            self.schedule_save();
+        }
     }
 
     fn open(self: &Rc<Self>, dir: PathBuf) {
-        let mut page = self.new_page(None);
-        let id = page.id;
-        page.tab = Some(self.create_tab(id, dir));
-        page.update();
-        self.pages.borrow_mut().push(page);
+        let id = self.insert_tab(TabSnapshot::new(dir, &[], &[]), None);
         self.activate(id);
     }
 
@@ -436,7 +462,7 @@ impl Browser {
         self.strip.append(&pill);
         Page {
             id,
-            tab: None,
+            state: PageState::Bookmark,
             pin,
             pill,
             label,
@@ -444,7 +470,7 @@ impl Browser {
         }
     }
 
-    fn create_tab(self: &Rc<Self>, id: u64, dir: PathBuf) -> Rc<TabView> {
+    fn create_tab(self: &Rc<Self>, id: u64, initial: TabSnapshot) -> Rc<TabView> {
         let browser = self;
         let callbacks = TabCallbacks {
             on_title_changed: Box::new(glib::clone!(
@@ -453,6 +479,7 @@ impl Browser {
                 move |id, name| {
                     if browser.active.get() == id {
                         browser.title(&name);
+                        browser.schedule_save();
                     }
                     let pages = browser.pages.borrow();
                     if let Some(page) = pages.iter().find(|p| p.id == id && p.pin.is_none()) {
@@ -505,7 +532,7 @@ impl Browser {
                 #[weak]
                 browser,
                 move || {
-                    for tab in browser.pages.borrow().iter().filter_map(|p| p.tab.as_ref()) {
+                    for tab in browser.pages.borrow().iter().filter_map(Page::tab) {
                         tab.apply_grid_zoom();
                     }
                 }
@@ -513,7 +540,7 @@ impl Browser {
         };
         let tab = TabView::new(
             id,
-            dir,
+            initial,
             self.state.clone(),
             Rc::new(callbacks),
             &self.overlay,
@@ -533,16 +560,20 @@ impl Browser {
             .pages
             .borrow()
             .iter()
-            .find(|p| p.id == id && p.tab.is_none())
-            .and_then(|p| p.pin.clone());
-        if let Some(dir) = pending {
-            let tab = self.create_tab(id, dir);
+            .find(|p| p.id == id)
+            .and_then(|p| match &p.state {
+                PageState::Loaded(_) => None,
+                PageState::Pending(saved) => Some(saved.clone()),
+                PageState::Bookmark => Some(TabSnapshot::new(p.pin.clone().unwrap(), &[], &[])),
+            });
+        if let Some(initial) = pending {
+            let tab = self.create_tab(id, initial);
             self.pages
                 .borrow_mut()
                 .iter_mut()
                 .find(|p| p.id == id)
                 .unwrap()
-                .tab = Some(tab);
+                .state = PageState::Loaded(tab);
         }
         self.active.set(id);
         if let Some(ql) = self.preview.get() {
@@ -550,7 +581,7 @@ impl Browser {
         }
         for page in self.pages.borrow().iter() {
             if page.id == id {
-                let tab = page.tab.as_ref().unwrap();
+                let tab = page.tab().unwrap();
                 page.pill.add_css_class("active");
                 self.stack.set_visible_child(&tab.root);
                 self.title(&tab.title());
@@ -561,6 +592,7 @@ impl Browser {
             }
         }
         self.update_status();
+        self.schedule_save();
     }
 
     fn reveal(&self, pill: &gtk::Box) {
@@ -600,7 +632,7 @@ impl Browser {
         let mut pages = self.pages.borrow_mut();
         let snapshot: Vec<(u64, bool, bool)> = pages
             .iter()
-            .map(|p| (p.id, p.tab.is_some(), p.pin.is_some()))
+            .map(|p| (p.id, p.is_open(), p.pin.is_some()))
             .collect();
         match plan_close(&snapshot, id) {
             CloseAction::Ignore => return,
@@ -614,19 +646,20 @@ impl Browser {
                 remove_pill,
             } => {
                 let index = pages.iter().position(|p| p.id == id).unwrap();
-                let tab = if remove_pill {
-                    let page = pages.remove(index);
-                    self.strip.remove(&page.pill);
-                    page.tab
-                } else {
-                    // Closing releases the live view, not the bookmark.
-                    pages[index].tab.take()
-                };
+                let position = pages[..index].iter().filter(|p| p.pin.is_none()).count();
+                self.workspace
+                    .remember_closed(position, pages[index].snapshot().unwrap());
+                let old = std::mem::replace(&mut pages[index].state, PageState::Bookmark);
+                if remove_pill {
+                    self.strip.remove(&pages.remove(index).pill);
+                }
                 drop(pages);
                 if self.active.get() == id {
                     self.activate(next_live);
+                } else {
+                    self.schedule_save();
                 }
-                if let Some(tab) = tab {
+                if let PageState::Loaded(tab) = old {
                     self.stack.remove(&tab.root);
                 }
             }
@@ -671,7 +704,7 @@ impl Browser {
 
     fn refresh(&self) {
         self.state.save_config();
-        for tab in self.pages.borrow().iter().filter_map(|p| p.tab.as_ref()) {
+        for tab in self.pages.borrow().iter().filter_map(Page::tab) {
             tab.rebuild_list_model();
         }
     }
@@ -723,6 +756,15 @@ impl Browser {
             move |b| browser.set_show_hidden(b.is_active())
         ));
         panel.append(&hidden);
+        let restore = gtk::CheckButton::with_label("启动时恢复上次会话");
+        restore.set_tooltip_text(Some("关闭后清除上次会话，不影响收藏和最近访问"));
+        restore.set_active(cfg.restore_session);
+        restore.connect_toggled(glib::clone!(
+            #[weak]
+            browser,
+            move |b| browser.toggle_restore(b)
+        ));
+        panel.append(&restore);
         panel.append(&gtk::Separator::new(Horizontal));
         let dark = gtk::CheckButton::with_label("深色主题");
         dark.set_active(cfg.theme == Theme::Dark);
@@ -865,6 +907,10 @@ impl Browser {
         {
             return false;
         }
+        if ctrl && shift && !alt && key == K::t {
+            self.reopen_closed();
+            return true;
+        }
         if let Some(ql) = self.preview.get().filter(|q| q.is_open()) {
             match key {
                 K::Escape | K::space => ql.close(),
@@ -942,8 +988,8 @@ enum CloseAction {
     CloseTab { next_live: u64, remove_pill: bool },
 }
 
-/// Decide what closing `id` should do based on `(id, is_live, is_pinned)` entries.
-/// Unloaded bookmarks never keep the window open or get activated by closing a tab.
+/// `is_live` counts both pending and loaded work tabs. Idle bookmarks never
+/// keep the window open or get activated by closing a tab.
 fn plan_close(pages: &[(u64, bool, bool)], id: u64) -> CloseAction {
     let Some(index) = pages.iter().position(|(pid, _, _)| *pid == id) else {
         return CloseAction::Ignore;

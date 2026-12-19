@@ -15,6 +15,7 @@ use crate::fs_ops::{
     sort_entries, trash_paths, FileMeta, MediaKind,
 };
 use crate::model::FileItem;
+use crate::session::TabSnapshot;
 use crate::ui::{rgba_to_texture, AppState};
 use gtk4::gdk;
 use gtk4::gio;
@@ -233,7 +234,7 @@ pub struct TabView {
 impl TabView {
     pub fn new(
         id: u64,
-        initial_dir: PathBuf,
+        initial: TabSnapshot,
         state: Rc<AppState>,
         callbacks: Rc<TabCallbacks>,
         window_overlay: &gtk4::Overlay,
@@ -385,9 +386,9 @@ impl TabView {
             root,
             state,
             callbacks,
-            current_dir: RefCell::new(initial_dir.clone()),
-            history_back: RefCell::new(Vec::new()),
-            history_fwd: RefCell::new(Vec::new()),
+            current_dir: RefCell::new(initial.path.clone()),
+            history_back: RefCell::new(initial.back),
+            history_fwd: RefCell::new(initial.forward),
             all_entries: RefCell::new(Vec::new()),
             list_store,
             selection,
@@ -423,8 +424,16 @@ impl TabView {
         tab.wire_jump(&edit_path_btn);
         tab.watch_viewport();
         tab.apply_view_mode();
-        tab.show_dir(initial_dir, false);
+        tab.show_dir(initial.path, false);
         tab
+    }
+
+    pub fn snapshot(&self) -> TabSnapshot {
+        TabSnapshot::new(
+            self.current_dir(),
+            &self.history_back.borrow(),
+            &self.history_fwd.borrow(),
+        )
     }
 
     pub fn current_dir(&self) -> PathBuf {
@@ -614,20 +623,19 @@ impl TabView {
     }
 
     pub fn go_back(self: &Rc<Self>) {
-        let prev = self.history_back.borrow_mut().pop();
-        if let Some(dir) = prev {
-            let cur = self.current_dir.borrow().clone();
-            self.history_fwd.borrow_mut().push(cur);
-            self.navigate_to(dir, false);
-        }
+        self.step_history(&self.history_back, &self.history_fwd);
     }
 
     pub fn go_forward(self: &Rc<Self>) {
-        let next = self.history_fwd.borrow_mut().pop();
+        self.step_history(&self.history_fwd, &self.history_back);
+    }
+
+    fn step_history(self: &Rc<Self>, from: &RefCell<Vec<PathBuf>>, to: &RefCell<Vec<PathBuf>>) {
+        let next = from.borrow_mut().pop();
         if let Some(dir) = next {
-            let cur = self.current_dir.borrow().clone();
-            self.history_back.borrow_mut().push(cur);
-            self.navigate_to(dir, false);
+            to.borrow_mut().push(self.current_dir());
+            // A restored destination is always a directory, never a file to launch.
+            self.show_dir(dir, false);
         }
     }
 

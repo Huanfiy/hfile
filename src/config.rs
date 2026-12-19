@@ -40,6 +40,7 @@ pub struct Config {
     pub sort_asc: bool,
     pub dirs_first: bool,
     pub show_hidden: bool,
+    pub restore_session: bool,
     pub cache_max_mb: u64,
     pub window_width: i32,
     pub window_height: i32,
@@ -62,6 +63,7 @@ impl Default for Config {
             sort_asc: true,
             dirs_first: true,
             show_hidden: false,
+            restore_session: true,
             cache_max_mb: 512,
             window_width: 1240,
             window_height: 800,
@@ -69,6 +71,11 @@ impl Default for Config {
             pinned_paths: Vec::new(),
         }
     }
+}
+
+enum Change<'a> {
+    Pin(&'a Path, bool),
+    Restore(bool),
 }
 
 impl Config {
@@ -153,13 +160,24 @@ impl Config {
     }
 
     pub fn set_pinned(&mut self, path: &Path, pinned: bool) -> std::io::Result<()> {
-        self.pinned_paths = self.persist(Some((path, pinned)))?;
+        self.pinned_paths = self.persist(Some(Change::Pin(path, pinned)))?;
         Ok(())
     }
 
-    // Windows run in separate processes. Merge only the requested bookmark change
-    // under a stable lock: config.toml itself is replaced by rename on each save.
-    fn persist(&self, change: Option<(&Path, bool)>) -> std::io::Result<Vec<PathBuf>> {
+    pub fn set_restore_session(&mut self, enabled: bool) -> std::io::Result<()> {
+        self.persist(Some(Change::Restore(enabled)))?;
+        self.restore_session = enabled;
+        Ok(())
+    }
+
+    pub fn restore_enabled(dir: &Path) -> std::io::Result<bool> {
+        let text = fs::read_to_string(dir.join("config.toml"))?;
+        let cfg: Self = toml::from_str(&text).map_err(std::io::Error::other)?;
+        Ok(cfg.restore_session)
+    }
+
+    // Merge shared preferences under a stable lock: config.toml itself is replaced by rename.
+    fn persist(&self, change: Option<Change<'_>>) -> std::io::Result<Vec<PathBuf>> {
         let dir = Self::home_dir();
         fs::create_dir_all(&dir)?;
         let lock = fs::File::open(&dir)?;
@@ -170,16 +188,23 @@ impl Config {
             Ok(text) => {
                 let latest: Config = toml::from_str(&text).map_err(std::io::Error::other)?;
                 cfg.pinned_paths = latest.pinned_paths;
+                cfg.restore_session = latest.restore_session;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(e) => return Err(e),
         }
-        if let Some((path, pinned)) = change {
-            if !pinned {
-                cfg.pinned_paths.retain(|p| p != path);
-            } else if !cfg.pinned_paths.iter().any(|p| p == path) {
+        match change {
+            Some(Change::Pin(path, false)) => cfg.pinned_paths.retain(|p| p != path),
+            Some(Change::Pin(path, true)) if !cfg.pinned_paths.iter().any(|p| p == path) => {
                 cfg.pinned_paths.push(path.to_owned());
             }
+            Some(Change::Restore(enabled)) => {
+                if !enabled {
+                    crate::session::clear(&dir)?;
+                }
+                cfg.restore_session = enabled;
+            }
+            _ => (),
         }
         let tmp = dir.join(format!(".config.toml.{}.tmp", std::process::id()));
         let text = toml::to_string_pretty(&cfg).map_err(std::io::Error::other)?;
