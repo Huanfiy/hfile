@@ -1,4 +1,4 @@
-# hfile
+# <img src="assets/hfile.svg" width="32" height="32" align="absmiddle" alt="" /> hfile
 
 hfile 是用 Rust 和 GTK4 编写的 Linux 文件管理器，适合快速浏览大量图片和视频。它作为独立应用运行，不替换系统默认文件管理器。
 
